@@ -1,0 +1,26 @@
+# Operating Cabin
+
+A desktop cockpit for Claude Code. Run it alongside your terminal to see:
+
+- open GitHub issues across all your repos, filterable by label, with a button that opens a Claude session on one
+- estimated cost per session, per repo and in total, from Claude Code's local transcripts
+- a repo focus toggle that filters everything above
+
+## Run
+
+Needs Node, pnpm and the `gh` CLI logged in.
+
+    pnpm install
+    pnpm dev
+
+Add repos by editing `config.json` in the app's data folder (`%APPDATA%\operating-cabin\config.json` on Windows):
+
+    { "repos": [{ "slug": "adamlefevre/gantry", "path": "C:\\Users\\adam_\\gantry" }], "focus": null }
+
+## Cost accuracy
+
+Costs are estimates. The built-in per-token rates are placeholders. Put real rates in `prices.json` next to `config.json`:
+
+    { "claude-sonnet-5-5": { "input": 3, "output": 15, "cacheRead": 0.3, "cacheWrite5m": 3.75, "cacheWrite1h": 6 } }
+
+Rates are USD per million tokens.
