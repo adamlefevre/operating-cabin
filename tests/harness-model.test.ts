@@ -1,0 +1,95 @@
+import { simulateReadableStream } from 'ai'
+import { MockLanguageModelV4 } from 'ai/test'
+import { describe, expect, it } from 'vitest'
+import { z } from 'zod'
+import { runTurn } from '../src/harness/loop'
+import { adaptModel, parseSetting, resolveSetting } from '../src/harness/model'
+import type { HarnessEvent, Message, Tool } from '../src/harness/types'
+
+// The seam between our loop and the AI SDK, checked offline with the SDK's own mock model:
+// that one SDK call is one step, and that the history our loop builds is one the SDK accepts back.
+
+const usage = { inputTokens: { total: 7, noCache: 7, cacheRead: undefined, cacheWrite: undefined }, outputTokens: { total: 3, text: 3, reasoning: undefined } }
+const finish = (unified: 'stop' | 'tool-calls') => ({ type: 'finish' as const, finishReason: { unified, raw: undefined }, logprobs: undefined, usage })
+const textChunks = (text: string) => [{ type: 'text-start' as const, id: 't' }, { type: 'text-delta' as const, id: 't', delta: text }, { type: 'text-end' as const, id: 't' }]
+const toolCall = (id: string, name: string, input: unknown) => ({ type: 'tool-call' as const, toolCallId: id, toolName: name, input: JSON.stringify(input) })
+
+function mock(steps: any[][]) {
+  const prompts: any[] = []
+  let next = 0
+  const model = new MockLanguageModelV4({
+    doStream: async (options: any) => {
+      prompts.push(options.prompt)
+      return { stream: simulateReadableStream({ chunks: steps[next++] }) }
+    },
+  })
+  return { model: adaptModel('mock:model', model), prompts }
+}
+
+const echo: Tool = { name: 'echo', description: 'Echo', schema: z.object({ say: z.string() }), run: async ({ say }) => `said ${say}` }
+
+async function turn(steps: any[][]) {
+  const { model, prompts } = mock(steps)
+  const events: HarnessEvent[] = []
+  const history: Message[] = [{ role: 'user', content: 'hi' }]
+  const result = await runTurn({ model, system: 'be brief', tools: [echo], approve: () => ({ allow: true }), sink: (e) => events.push(e), signal: new AbortController().signal, history })
+  return { result, events, prompts }
+}
+
+describe('model adapter over the AI SDK', () => {
+  it('streams text and reports usage', async () => {
+    const { result, events, prompts } = await turn([[...textChunks('hello'), finish('stop')]])
+    expect(result.stop).toBe('done')
+    expect(events).toEqual([{ type: 'text', text: 'hello' }, { type: 'usage', usage: { inputTokens: 7, outputTokens: 3, totalTokens: 10 } }])
+    expect(prompts).toHaveLength(1)
+    expect(prompts[0][0]).toMatchObject({ role: 'system', content: 'be brief' })
+  })
+
+  it('makes one model call per step and sends our tool result back in a form the SDK accepts', async () => {
+    const { result, events, prompts } = await turn([
+      [...textChunks('checking'), toolCall('c1', 'echo', { say: 'x' }), finish('tool-calls')],
+      [...textChunks('done'), finish('stop')],
+    ])
+    expect(result.error).toBeUndefined()
+    expect(result.stop).toBe('done')
+    expect(prompts).toHaveLength(2)
+    expect(events.find((e) => e.type === 'tool-result')).toMatchObject({ id: 'c1', status: 'ok', output: 'said x' })
+    expect(result.history.map((m) => m.role)).toEqual(['user', 'assistant', 'tool', 'assistant'])
+    // What the provider was sent on the second step: the assistant's call, then exactly one result for it.
+    const second = prompts[1]
+    expect(second.map((m: any) => m.role)).toEqual(['system', 'user', 'assistant', 'tool'])
+    expect(second[3].content).toHaveLength(1)
+    expect(second[3].content[0]).toMatchObject({ type: 'tool-result', toolCallId: 'c1', output: { type: 'text', value: 'said x' } })
+  })
+
+  it('answers a call with invalid input and an unknown tool exactly once each', async () => {
+    const { result, events, prompts } = await turn([
+      [toolCall('c1', 'echo', { say: 5 }), toolCall('c2', 'nope', {}), finish('tool-calls')],
+      [...textChunks('sorry'), finish('stop')],
+    ])
+    expect(result.error).toBeUndefined()
+    expect(events.filter((e) => e.type === 'tool-result').map((e) => e.status)).toEqual(['error', 'error'])
+    const results = prompts[1].filter((m: any) => m.role === 'tool').flatMap((m: any) => m.content)
+    expect(results.map((p: any) => p.toolCallId)).toEqual(['c1', 'c2'])
+  })
+
+  it('surfaces a provider error as a stopped turn', async () => {
+    const { result } = await turn([[{ type: 'error', error: new Error('overloaded') }]])
+    expect(result.stop).toBe('error')
+    expect(result.error).toContain('overloaded')
+  })
+})
+
+describe('model setting', () => {
+  it('splits provider from model on the first colon only', () => {
+    expect(parseSetting('gateway:vendor/model:free')).toEqual({ provider: 'gateway', modelId: 'vendor/model:free' })
+    expect(() => parseSetting('vendor/model')).toThrow(/provider:model/)
+    expect(() => parseSetting('ollama:x')).toThrow(/provider:model/)
+  })
+
+  it('prefers the flag over the environment and fails clearly with neither', () => {
+    expect(resolveSetting('openai:a', { HARNESS_MODEL: 'anthropic:b' })).toBe('openai:a')
+    expect(resolveSetting(undefined, { HARNESS_MODEL: 'anthropic:b' })).toBe('anthropic:b')
+    expect(() => resolveSetting(undefined, {})).toThrow(/No model chosen/)
+  })
+})

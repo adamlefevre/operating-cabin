@@ -1,0 +1,88 @@
+import type { ZodType } from 'zod'
+
+/**
+ * The harness's own contracts. Nothing in this file knows about a provider SDK, a terminal or a human.
+ * `model.ts` is the only file that imports the AI SDK; everything else depends on these types.
+ */
+
+/** How one tool call ended. Every call gets exactly one of these. */
+export type ResultStatus = 'ok' | 'error' | 'refused' | 'interrupted'
+
+export interface ToolResultPart {
+  type: 'tool-result'
+  toolCallId: string
+  toolName: string
+  output: { type: 'text'; value: string } | { type: 'error-text'; value: string }
+}
+
+/**
+ * Conversation history. Assistant messages are the provider's own and are appended untouched,
+ * so reasoning blocks round-trip; the loop only ever builds user and tool messages.
+ */
+export type Message =
+  | { role: 'user'; content: string }
+  | { role: 'assistant'; content: unknown }
+  | { role: 'tool'; content: ToolResultPart[] }
+
+export interface Usage {
+  inputTokens?: number
+  outputTokens?: number
+  totalTokens?: number
+}
+
+export interface ToolCall {
+  id: string
+  name: string
+  input: unknown
+}
+
+/** What the model is told about a tool. */
+export interface ToolDefinition {
+  name: string
+  description: string
+  schema: ZodType
+}
+
+export interface ToolContext {
+  signal: AbortSignal
+}
+
+/** A tool the loop can run. `run` returns text for the model, or throws with a message for the model. */
+export interface Tool extends ToolDefinition {
+  run(input: any, ctx: ToolContext): Promise<string>
+}
+
+export type ModelEvent =
+  | { type: 'text'; text: string }
+  | { type: 'tool-call'; call: ToolCall }
+  /** Last event of a step: the assistant messages to append to the history, and the step's token usage. */
+  | { type: 'finish'; messages: Message[]; usage: Usage }
+
+export interface ModelRequest {
+  system: string
+  messages: Message[]
+  tools: ToolDefinition[]
+  signal: AbortSignal
+}
+
+/** One model step: no tool execution, no looping. On abort it may throw or end without `finish`. */
+export interface Model {
+  readonly id: string
+  stream(request: ModelRequest): AsyncIterable<ModelEvent>
+}
+
+export type Decision = { allow: true } | { allow: false; reason: string }
+
+/** Given a tool call, allow it or refuse it with a reason. The reason goes back to the model. */
+export type ApprovalPolicy = (call: ToolCall) => Promise<Decision> | Decision
+
+export type HarnessEvent =
+  | { type: 'text'; text: string }
+  | { type: 'tool-call'; id: string; name: string; input: unknown }
+  | { type: 'tool-result'; id: string; name: string; status: ResultStatus; output: string }
+  | { type: 'usage'; usage: Usage }
+
+/** Where the loop reports what happens. The terminal prints these; the headless caller writes JSON lines. */
+export type Sink = (event: HarnessEvent) => void
+
+export type StopReason = 'done' | 'turn-cap' | 'aborted' | 'error'
