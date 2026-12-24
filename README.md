@@ -1,42 +1,26 @@
-# operating-cabin
+# Operating Cabin
 
-`cabin` is a small terminal coding agent for open-weights models, built on the [Vercel AI SDK](https://ai-sdk.dev). It is an early version.
+A desktop cockpit for Claude Code. Run it alongside your terminal to see:
 
-It reads files on its own, and asks before every edit and every command.
+- open GitHub issues across all your repos, filterable by label, with a button that opens a Claude session on one
+- estimated cost per session, per repo and in total, from Claude Code's local transcripts
+- a repo focus toggle that filters everything above
 
-## Run it
+## Run
 
-You need Node 22.18 or later, `bash`, and a model behind an OpenAI-compatible endpoint (Ollama, vLLM, OpenRouter and similar). The model must support tool calling.
+Needs Node, pnpm and the `gh` CLI logged in.
 
-```bash
-npm ci --ignore-scripts && npm link
-```
+    pnpm install
+    pnpm dev
 
-Then, in the project you want to work on:
+Add repos by editing `config.json` in the app's data folder (`%APPDATA%\operating-cabin\config.json` on Windows):
 
-```bash
-CABIN_MODEL=<model-id> cabin
-```
+    { "repos": [{ "slug": "adamlefevre/gantry", "path": "C:\\Users\\adam_\\gantry" }], "focus": null }
 
-| Variable | Meaning |
-|---|---|
-| `CABIN_MODEL` | Model ID, as your host names it. Required. |
-| `CABIN_BASE_URL` | Endpoint. Default: `http://localhost:11434/v1` (Ollama). |
-| `CABIN_API_KEY` | API key, if the endpoint needs one. |
-| `CABIN_CONTEXT_SIZE` | Context window in tokens, to show how full it is. |
-| `CABIN_MAX_STEPS` | Model calls allowed per turn. Default 40. |
-| `CABIN_SHELL` | Shell for commands. Default `bash`. |
+## Cost accuracy
 
-If the project has an `AGENTS.md`, cabin adds it to the instructions.
+Costs are estimates. The built-in per-token rates are placeholders. Put real rates in `prices.json` next to `config.json`:
 
-## Safety
+    { "claude-sonnet-5-5": { "input": 3, "output": 15, "cacheRead": 0.3, "cacheWrite5m": 3.75, "cacheWrite1h": 6 } }
 
-- File tools stay inside the project folder, also through symlinks, and refuse `.env`, private keys and similar files.
-- cabin blocks commands that name those files, push to `main` or `master`, force-push, or use `--no-verify`. These rules catch careless mistakes; they can be worked around.
-- **Approval is not isolation.** An approved command runs with your own access to your files, network and logins. Read it before you press `y`.
-- Commands don't get `CABIN_API_KEY`. They do get the rest of your environment.
-- What the model reads goes to the endpoint you chose. Check that you may send it that code.
-
-## Not there yet
-
-Long sessions aren't shortened, so one can outgrow the model's context window. There are no saved sessions, slash commands or "always allow" option. Windows is untested.
+Rates are USD per million tokens.

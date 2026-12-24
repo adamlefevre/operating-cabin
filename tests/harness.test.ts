@@ -1,0 +1,570 @@
+import { mkdir, mkdtemp, readFile, realpath, symlink, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { describe, expect, it } from 'vitest'
+import { guardCommand, HIDDEN_ENV, isSecretPath, withoutProviderKeys } from '../src/harness/guard'
+import { EXIT_CODES, isLinkedWorktree, runHeadless, worktreePolicy } from '../src/harness/headless'
+import { runTurn } from '../src/harness/loop'
+import { describeCall, interactivePolicy, visible } from '../src/harness/permissions'
+import { buildSystemPrompt } from '../src/harness/prompt'
+import { capOutput, createTools, LIMITS, resolveInside, type ShellExec } from '../src/harness/tools'
+import type { ApprovalPolicy, HarnessEvent, Message, Model, Tool, ToolCall } from '../src/harness/types'
+
+// Everything here is offline: a scripted fake model, no provider SDK, no terminal, no real shell.
+
+interface Step {
+  text?: string
+  calls?: ToolCall[]
+  throws?: Error
+  /** Emit the text, then hang until the turn is aborted, as a real stream would. */
+  hangUntilAbort?: boolean
+}
+
+function fakeModel(steps: Step[]): Model & { requests: Message[][] } {
+  const requests: Message[][] = []
+  let next = 0
+  return {
+    id: 'fake:model',
+    requests,
+    async *stream({ messages, signal }) {
+      requests.push([...messages])
+      const step = steps[next++]
+      if (!step) throw new Error('fake model ran out of steps')
+      if (step.throws) throw step.throws
+      if (step.text) yield { type: 'text', text: step.text }
+      if (step.hangUntilAbort) {
+        if (!signal.aborted) await new Promise((r) => signal.addEventListener('abort', r, { once: true }))
+        throw new Error('The request was aborted.')
+      }
+      for (const call of step.calls ?? []) yield { type: 'tool-call', call }
+      const content = [
+        ...(step.text ? [{ type: 'text', text: step.text }] : []),
+        ...(step.calls ?? []).map((c) => ({ type: 'tool-call', toolCallId: c.id, toolName: c.name, input: c.input })),
+      ]
+      yield { type: 'finish', messages: [{ role: 'assistant', content }], usage: { inputTokens: 10, outputTokens: 5, totalTokens: 15 } }
+    },
+  }
+}
+
+const call = (id: string, name: string, input: unknown = {}): ToolCall => ({ id, name, input })
+const allowAll: ApprovalPolicy = () => ({ allow: true })
+const refuseAll: ApprovalPolicy = () => ({ allow: false, reason: 'not today' })
+const user = (content: string): Message[] => [{ role: 'user', content }]
+
+/** Every tool call in an assistant message is answered exactly once by the tool message right after it. */
+function expectValid(history: Message[]) {
+  history.forEach((message, i) => {
+    if (message.role === 'tool') expect(history[i - 1]?.role).toBe('assistant')
+    if (message.role !== 'assistant') return
+    const asked = (message.content as { type: string; toolCallId: string }[]).filter((p) => p.type === 'tool-call').map((p) => p.toolCallId)
+    if (asked.length === 0) return
+    const following = history[i + 1]
+    expect(following?.role).toBe('tool')
+    expect((following as Extract<Message, { role: 'tool' }>).content.map((p) => p.toolCallId)).toEqual(asked)
+  })
+}
+
+async function runWith(steps: Step[], over: { tools?: Tool[]; approve?: ApprovalPolicy; maxSteps?: number; controller?: AbortController; onEvent?: (e: HarnessEvent) => void } = {}) {
+  const model = fakeModel(steps)
+  const events: HarnessEvent[] = []
+  const controller = over.controller ?? new AbortController()
+  const { z } = await import('zod')
+  const echo: Tool = { name: 'echo', description: 'echo', schema: z.object({ say: z.string() }), run: async ({ say }) => `said ${say}` }
+  const boom: Tool = { name: 'boom', description: 'boom', schema: z.object({}), run: async () => { throw new Error('it broke') } }
+  const result = await runTurn({
+    model,
+    system: 'sys',
+    tools: over.tools ?? [echo, boom],
+    approve: over.approve ?? allowAll,
+    sink: (e) => {
+      events.push(e)
+      over.onEvent?.(e)
+    },
+    signal: controller.signal,
+    history: user('hi'),
+    maxSteps: over.maxSteps,
+  })
+  const results = events.filter((e) => e.type === 'tool-result')
+  return { ...result, events, results, model }
+}
+
+describe('loop', () => {
+  it('returns a plain reply and reports text and usage', async () => {
+    const r = await runWith([{ text: 'hello' }])
+    expect(r.stop).toBe('done')
+    expect(r.history).toHaveLength(2)
+    expect(r.events).toEqual([{ type: 'text', text: 'hello' }, { type: 'usage', usage: { inputTokens: 10, outputTokens: 5, totalTokens: 15 } }])
+  })
+
+  it('runs a tool call and sends the result back to the model', async () => {
+    const r = await runWith([{ calls: [call('c1', 'echo', { say: 'x' })] }, { text: 'done' }])
+    expect(r.stop).toBe('done')
+    expect(r.results).toMatchObject([{ id: 'c1', status: 'ok', output: 'said x' }])
+    expect(r.model.requests[1].at(-1)).toEqual({
+      role: 'tool',
+      content: [{ type: 'tool-result', toolCallId: 'c1', toolName: 'echo', output: { type: 'text', value: 'said x' } }],
+    })
+    expect(r.events.filter((e) => e.type === 'usage')).toHaveLength(2)
+    expectValid(r.history)
+  })
+
+  it('answers every call when a step has several, including a bad one', async () => {
+    const r = await runWith([
+      { calls: [call('a', 'echo', { say: '1' }), call('b', 'nope'), call('c', 'echo', { say: 3 }), call('d', 'echo', { say: '4' })] },
+      { text: 'ok' },
+    ])
+    expect(r.results.map((e) => e.status)).toEqual(['ok', 'error', 'error', 'ok'])
+    expect(r.results[1].output).toContain('Unknown tool "nope"')
+    expect(r.results[2].output).toContain('Invalid input for echo')
+    expectValid(r.history)
+  })
+
+  it('gives a refusal back as that call\'s result and carries on', async () => {
+    const r = await runWith([{ calls: [call('a', 'echo', { say: '1' })] }, { text: 'understood' }], { approve: refuseAll })
+    expect(r.stop).toBe('done')
+    expect(r.results).toMatchObject([{ status: 'refused', output: 'Refused: not today' }])
+    expect(r.history.at(-1)).toMatchObject({ role: 'assistant' })
+    expectValid(r.history)
+  })
+
+  it('turns a thrown tool error into an error result', async () => {
+    const r = await runWith([{ calls: [call('a', 'boom')] }, { text: 'sorry' }])
+    expect(r.results).toMatchObject([{ status: 'error', output: 'it broke' }])
+    expect((r.history[2] as Extract<Message, { role: 'tool' }>).content[0].output).toEqual({ type: 'error-text', value: 'it broke' })
+    expectValid(r.history)
+  })
+
+  it('stops at the turn cap with a valid history', async () => {
+    const again = (id: string): Step => ({ calls: [call(id, 'echo', { say: id })] })
+    const r = await runWith([again('1'), again('2'), again('3')], { maxSteps: 2 })
+    expect(r.stop).toBe('turn-cap')
+    expect(r.model.requests).toHaveLength(2)
+    expect(r.history.at(-1)?.role).toBe('tool')
+    expectValid(r.history)
+  })
+
+  it('drops the partial assistant message when aborted mid-step', async () => {
+    const controller = new AbortController()
+    const r = await runWith([{ text: 'thinking', hangUntilAbort: true }], { controller, onEvent: (e) => e.type === 'text' && controller.abort() })
+    expect(r.stop).toBe('aborted')
+    expect(r.history).toEqual(user('hi'))
+  })
+
+  it('marks unanswered calls as interrupted when aborted between tools', async () => {
+    const controller = new AbortController()
+    const r = await runWith(
+      [{ calls: [call('a', 'echo', { say: '1' }), call('b', 'echo', { say: '2' }), call('c', 'echo', { say: '3' })] }],
+      { controller, onEvent: (e) => e.type === 'tool-result' && e.id === 'a' && controller.abort() },
+    )
+    expect(r.stop).toBe('aborted')
+    expect(r.results.map((e) => e.status)).toEqual(['ok', 'interrupted', 'interrupted'])
+    expect(r.model.requests).toHaveLength(1)
+    expectValid(r.history)
+  })
+
+  it('reports a model error and keeps the history as it was', async () => {
+    const r = await runWith([{ throws: new Error('rate limited') }])
+    expect(r).toMatchObject({ stop: 'error', error: 'rate limited', history: user('hi') })
+  })
+
+  it('treats an approval check that throws as a refusal', async () => {
+    const r = await runWith([{ calls: [call('a', 'echo', { say: '1' })] }, { text: 'ok' }], { approve: () => { throw new Error('closed') } })
+    expect(r.results).toMatchObject([{ status: 'refused' }])
+    expectValid(r.history)
+  })
+
+  it('does not mutate the history it was given', async () => {
+    const history = user('hi')
+    await runTurn({ model: fakeModel([{ text: 'x' }]), system: '', tools: [], approve: allowAll, sink: () => {}, signal: new AbortController().signal, history })
+    expect(history).toHaveLength(1)
+  })
+})
+
+// ---------------------------------------------------------------------------------------------
+
+async function sandboxDir() {
+  const base = await realpath(await mkdtemp(join(tmpdir(), 'harness-')))
+  const root = join(base, 'Work')
+  await mkdir(join(root, 'src'), { recursive: true })
+  await mkdir(join(base, 'outside'))
+  await writeFile(join(base, 'outside', 'secret.txt'), 'outside secret')
+  await writeFile(join(root, 'src', 'a.ts'), 'export const alpha = 1\nexport const beta = 2\n')
+  await writeFile(join(root, '.env'), 'TOKEN=abc')
+  return { base, root }
+}
+
+async function toolbox(root: string, shell?: ShellExec) {
+  const tools = await createTools({ cwd: root, shell })
+  const signal = new AbortController().signal
+  const run = (name: string, input: Record<string, unknown>) => {
+    const tool = tools.find((t) => t.name === name)!
+    return tool.run(tool.schema.parse(input), { signal })
+  }
+  return { tools, run }
+}
+
+describe('tools: paths', () => {
+  it('refuses paths outside the working directory', async () => {
+    const { base, root } = await sandboxDir()
+    const { run } = await toolbox(root)
+    await expect(run('read', { path: '../outside/secret.txt' })).rejects.toThrow(/outside the working directory/)
+    await expect(run('read', { path: join(base, 'outside', 'secret.txt') })).rejects.toThrow(/outside the working directory/)
+    await expect(run('edit', { path: '..\\outside\\new.txt', old_string: '', new_string: 'x' })).rejects.toThrow(/outside the working directory/)
+    await expect(run('search', { pattern: 'secret', path: '..' })).rejects.toThrow(/outside the working directory/)
+    // A sibling whose name merely starts with the root's name is still outside.
+    await mkdir(join(base, 'Workshop'))
+    await expect(resolveInside(root, '../Workshop/x.txt')).rejects.toThrow(/outside/)
+  })
+
+  it('refuses a junction that leads outside, for existing and new files', async () => {
+    const { base, root } = await sandboxDir()
+    await symlink(join(base, 'outside'), join(root, 'link'), 'junction')
+    const { run } = await toolbox(root)
+    await expect(run('read', { path: 'link/secret.txt' })).rejects.toThrow(/outside the working directory/)
+    await expect(run('edit', { path: 'link/new.txt', old_string: '', new_string: 'x' })).rejects.toThrow(/outside the working directory/)
+    expect(await run('search', { pattern: 'secret' })).toMatch(/^No matches/)
+  })
+
+  it.runIf(process.platform === 'win32')('compares paths without regard to case on Windows', async () => {
+    const { root } = await sandboxDir()
+    const { run } = await toolbox(root.toUpperCase())
+    expect(await run('read', { path: 'SRC/A.TS' })).toContain('alpha')
+    expect(await run('read', { path: join(root.toLowerCase(), 'src', 'a.ts') })).toContain('alpha')
+  })
+
+  it('refuses secret files and .git in every file tool', async () => {
+    const { root } = await sandboxDir()
+    await writeFile(join(root, 'src', '.env.local'), 'TOKEN=def')
+    const { run } = await toolbox(root)
+    await expect(run('read', { path: '.env' })).rejects.toThrow(/may hold secrets/)
+    await expect(run('read', { path: 'src/.ENV.local' })).rejects.toThrow(/may hold secrets/)
+    await expect(run('edit', { path: '.env.production', old_string: '', new_string: 'x' })).rejects.toThrow(/may hold secrets/)
+    await expect(run('edit', { path: '.env', old_string: 'abc', new_string: 'x' })).rejects.toThrow(/may hold secrets/)
+    await expect(run('search', { pattern: 'TOKEN', path: '.env' })).rejects.toThrow(/may hold secrets/)
+    await writeFile(join(root, 'server.key'), 'TOKEN=ghi')
+    await expect(run('read', { path: 'server.key' })).rejects.toThrow(/may hold secrets/)
+    await expect(run('read', { path: '.ssh/config' })).rejects.toThrow(/may hold secrets/)
+    expect(await run('search', { pattern: 'TOKEN' })).toMatch(/^No matches/)
+    await expect(run('edit', { path: '.git/hooks/pre-commit', old_string: '', new_string: 'x' })).rejects.toThrow(/inside \.git/)
+  })
+
+  it('lets a template such as .env.example through', async () => {
+    const { root } = await sandboxDir()
+    await writeFile(join(root, '.env.example'), 'TOKEN=')
+    const { run } = await toolbox(root)
+    expect(await run('read', { path: '.env.example' })).toContain('TOKEN=')
+  })
+})
+
+describe('tools: read, search, edit, shell', () => {
+  it('reads with line numbers and a range', async () => {
+    const { root } = await sandboxDir()
+    const { run } = await toolbox(root)
+    expect(await run('read', { path: 'src/a.ts' })).toBe('1\texport const alpha = 1\n2\texport const beta = 2\n')
+    expect(await run('read', { path: 'src/a.ts', start_line: 2 })).toBe('2\texport const beta = 2\n\n[Lines 2-2 of 2.]')
+    await expect(run('read', { path: 'src/missing.ts' })).rejects.toThrow(/No such file/)
+    await expect(run('read', { path: 'src' })).rejects.toThrow(/is a directory/)
+  })
+
+  it('caps a long read and says how to get the rest', async () => {
+    const { root } = await sandboxDir()
+    await writeFile(join(root, 'big.txt'), Array.from({ length: LIMITS.readLines + 50 }, (_, i) => `line ${i + 1}`).join('\n'))
+    const { run } = await toolbox(root)
+    const out = await run('read', { path: 'big.txt' })
+    expect(out).toContain(`${LIMITS.readLines}\tline ${LIMITS.readLines}\n`)
+    expect(out).not.toContain(`\tline ${LIMITS.readLines + 1}`)
+    expect(out).toContain(`[Truncated: showing lines 1-${LIMITS.readLines} of ${LIMITS.readLines + 50}. Call read again with start_line ${LIMITS.readLines + 1}`)
+  })
+
+  it('searches, skipping ignored directories and binary files', async () => {
+    const { root } = await sandboxDir()
+    for (const dir of ['node_modules/pkg', '.git', 'out', 'dist']) {
+      await mkdir(join(root, dir), { recursive: true })
+      await writeFile(join(root, dir, 'x.ts'), 'const alpha = 0')
+    }
+    await writeFile(join(root, 'image.bin'), Buffer.from([0x61, 0x6c, 0x70, 0x68, 0x61, 0x00, 0x01]))
+    const { run } = await toolbox(root)
+    expect(await run('search', { pattern: 'alpha' })).toBe('src/a.ts:1: export const alpha = 1')
+    expect(await run('search', { pattern: 'ALPHA', ignore_case: true, path: 'src' })).toBe('src/a.ts:1: export const alpha = 1')
+    await expect(run('search', { pattern: '(' })).rejects.toThrow(/Invalid regular expression/)
+  })
+
+  it('caps the number of search matches', async () => {
+    const { root } = await sandboxDir()
+    await writeFile(join(root, 'many.txt'), 'hit\n'.repeat(LIMITS.searchMatches + 20))
+    const { run } = await toolbox(root)
+    const out = await run('search', { pattern: 'hit' })
+    expect(out.split('\n').filter((l) => l.startsWith('many.txt:'))).toHaveLength(LIMITS.searchMatches)
+    expect(out).toContain(`[Stopped at ${LIMITS.searchMatches} matches`)
+  })
+
+  it('edits only when the old text matches exactly once', async () => {
+    const { root } = await sandboxDir()
+    const { run } = await toolbox(root)
+    const file = join(root, 'src', 'a.ts')
+    await expect(run('edit', { path: 'src/a.ts', old_string: 'gamma', new_string: 'x' })).rejects.toThrow(/was not found/)
+    await expect(run('edit', { path: 'src/a.ts', old_string: 'export const', new_string: 'x' })).rejects.toThrow(/appears 2 times/)
+    await expect(run('edit', { path: 'src/a.ts', old_string: '', new_string: 'x' })).rejects.toThrow(/already exists/)
+    await expect(run('edit', { path: 'src/none.ts', old_string: 'a', new_string: 'b' })).rejects.toThrow(/No such file/)
+    expect(await readFile(file, 'utf8')).toBe('export const alpha = 1\nexport const beta = 2\n')
+
+    expect(await run('edit', { path: 'src/a.ts', old_string: 'alpha = 1', new_string: 'alpha = $1 + $&' })).toBe('Edited src/a.ts.')
+    expect(await readFile(file, 'utf8')).toBe('export const alpha = $1 + $&\nexport const beta = 2\n')
+  })
+
+  it('creates a new file, with its folders, from an empty old string', async () => {
+    const { root } = await sandboxDir()
+    const { run } = await toolbox(root)
+    expect(await run('edit', { path: 'new/deep/b.ts', old_string: '', new_string: 'one\ntwo\n' })).toMatch(/^Created new\/deep\/b\.ts/)
+    expect(await readFile(join(root, 'new', 'deep', 'b.ts'), 'utf8')).toBe('one\ntwo\n')
+  })
+
+  it('matches across lines in a file with Windows line endings and keeps them', async () => {
+    const { root } = await sandboxDir()
+    await writeFile(join(root, 'crlf.txt'), 'one\r\ntwo\r\nthree\r\n')
+    const { run } = await toolbox(root)
+    await run('edit', { path: 'crlf.txt', old_string: 'one\ntwo', new_string: 'one\n2\nand' })
+    expect(await readFile(join(root, 'crlf.txt'), 'utf8')).toBe('one\r\n2\r\nand\r\nthree\r\n')
+  })
+
+  it('runs shell through the injected executor, in the working directory', async () => {
+    const { root } = await sandboxDir()
+    const seen: unknown[] = []
+    const { run } = await toolbox(root, async (command, opts) => {
+      seen.push({ command, cwd: opts.cwd, timeoutMs: opts.timeoutMs })
+      return { exitCode: 1, output: 'x'.repeat(LIMITS.shellChars * 2) + 'THE END\n', timedOut: false }
+    })
+    const out = await run('shell', { command: 'pnpm test', timeout_seconds: 5 })
+    expect(seen).toEqual([{ command: 'pnpm test', cwd: root, timeoutMs: 5000 }])
+    expect(out).toMatch(/^Exit code 1\./)
+    expect(out).toContain('characters left out of the middle')
+    expect(out.endsWith('THE END')).toBe(true)
+    expect(out.length).toBeLessThan(LIMITS.shellChars + 200)
+  })
+
+  it('reports a shell timeout as an error', async () => {
+    const { root } = await sandboxDir()
+    const { run } = await toolbox(root, async () => ({ exitCode: null, output: 'partial', timedOut: true }))
+    await expect(run('shell', { command: 'sleep' })).rejects.toThrow(`Timed out after ${LIMITS.shellTimeoutSeconds} seconds and was killed.\npartial`)
+  })
+
+  it('capOutput leaves short text alone', () => {
+    expect(capOutput('short', 100)).toBe('short')
+  })
+})
+
+// ---------------------------------------------------------------------------------------------
+
+describe('interactive policy', () => {
+  const policyWith = (answer: string) => {
+    const printed: string[] = []
+    const asked: string[] = []
+    const policy = interactivePolicy(async (q) => (asked.push(q), answer), (t) => printed.push(t))
+    return { policy, printed, asked }
+  }
+
+  it('lets read and search through without asking', async () => {
+    const { policy, asked } = policyWith('n')
+    expect(await policy(call('1', 'read', { path: 'a' }))).toEqual({ allow: true })
+    expect(await policy(call('2', 'search', { pattern: 'a' }))).toEqual({ allow: true })
+    expect(asked).toHaveLength(0)
+  })
+
+  it('shows the whole command and the diff before asking', async () => {
+    const { policy, printed } = policyWith('y')
+    expect(await policy(call('1', 'shell', { command: 'pnpm test; Remove-Item x' }))).toEqual({ allow: true })
+    expect(printed[0]).toContain('pnpm test; Remove-Item x')
+    expect(await policy(call('2', 'edit', { path: 'a.ts', old_string: 'old\nline', new_string: 'new' }))).toEqual({ allow: true })
+    expect(printed[1]).toContain('Edit a.ts\n- old\n- line\n+ new')
+  })
+
+  it('refuses on anything but yes, and passes a typed reason on', async () => {
+    expect(await policyWith('n').policy(call('1', 'shell', { command: 'x' }))).toMatchObject({ allow: false })
+    expect(await policyWith('').policy(call('1', 'shell', { command: 'x' }))).toMatchObject({ allow: false })
+    expect(await policyWith('use pnpm instead').policy(call('1', 'shell', { command: 'npm i' }))).toEqual({
+      allow: false,
+      reason: 'the owner refused this call and said: use pnpm instead',
+    })
+  })
+
+  it('shows control characters instead of letting them rewrite the prompt', () => {
+    expect(visible('echo ok\u001b[2K\rdel x')).toBe('echo ok\\u001b[2K\\u000ddel x')
+    expect(describeCall(call('1', 'shell', { command: 'a\u001b[1A' }))).toContain('a\\u001b[1A')
+  })
+})
+
+describe('guard', () => {
+  const blocked = [
+    'git push origin main',
+    'git push origin HEAD:main',
+    'git -C sub push origin refs/heads/master',
+    'pnpm test; git push -u origin main',
+    'git push --force origin topic',
+    'git push --force-with-lease',
+    'git push -uf origin topic',
+    'git push origin +topic',
+    'git.exe push origin main',
+    'git commit --no-verify -m x',
+    'Get-Content .env',
+    'cat ".env"',
+    'cat .env*',
+    'type config\\.env.local',
+    'Select-String KEY config/.env.local',
+    'Get-Content $HOME\\.ssh\\config',
+    'certutil -encode server.key out.txt',
+  ]
+  it.each(blocked)('blocks: %s', (command) => expect(guardCommand(command)).toBeTypeOf('string'))
+
+  const passes = [
+    'ls',
+    'git push origin topic',
+    'git push origin fix-main-menu',
+    'git commit -m "push to main"',
+    'Get-Content .env.example',
+    'jq .key data.json',
+    'Remove-Item -Recurse dist',
+  ]
+  it.each(passes)('leaves to approval: %s', (command) => expect(guardCommand(command)).toBeUndefined())
+
+  it('knows secret names, in any case, and lets templates through', () => {
+    for (const path of ['.env', 'a/.ENV', '.env.local', '.dev.vars', 'id_ed25519', 'certs\\server.pem', '.npmrc', 'home/.aws/credentials']) {
+      expect(isSecretPath(path), path).toBe(true)
+    }
+    for (const path of ['.env.example', '.env.sample', 'src/env.ts', 'keys.ts', '.github/workflows/ci.yml']) {
+      expect(isSecretPath(path), path).toBe(false)
+    }
+  })
+
+  it('removes the provider keys from a command environment, whatever their case', () => {
+    const env = withoutProviderKeys({ PATH: 'p', AI_GATEWAY_API_KEY: 'a', Anthropic_Api_Key: 'b', OPENAI_API_KEY: 'c', OTHER: 'o' })
+    expect(env).toEqual({ PATH: 'p', OTHER: 'o' })
+    for (const name of HIDDEN_ENV) expect(env[name]).toBeUndefined()
+  })
+
+  it('makes both policies refuse a blocked command, without asking and even when allowlisted', async () => {
+    const asked: string[] = []
+    const interactive = interactivePolicy(async (q) => (asked.push(q), 'y'), () => undefined)
+    expect(await interactive(call('1', 'shell', { command: 'git push --force' }))).toEqual({ allow: false, reason: 'force pushes are blocked.' })
+    expect(asked).toHaveLength(0)
+    const headless = worktreePolicy(['git push origin main'])
+    expect(await headless(call('1', 'shell', { command: 'git push origin main' }))).toMatchObject({ allow: false, reason: expect.stringContaining('main branch') })
+  })
+})
+
+describe('worktree policy', () => {
+  it('allows the file tools and refuses shell', async () => {
+    const policy = worktreePolicy()
+    for (const name of ['read', 'search', 'edit']) expect(await policy(call('1', name))).toEqual({ allow: true })
+    expect(await policy(call('1', 'shell', { command: 'pnpm test' }))).toMatchObject({ allow: false })
+    expect(await policy(call('1', 'something-else'))).toMatchObject({ allow: false })
+  })
+
+  it('allows only exact matches from the allowlist', async () => {
+    const policy = worktreePolicy(['pnpm test'])
+    expect(await policy(call('1', 'shell', { command: 'pnpm test' }))).toEqual({ allow: true })
+    for (const command of ['pnpm test; del x', 'pnpm test ', 'PNPM TEST', 'pnpm  test', 'pnpm test -- --x']) {
+      expect(await policy(call('1', 'shell', { command }))).toMatchObject({ allow: false })
+    }
+  })
+})
+
+describe('headless', () => {
+  async function worktree() {
+    const { root } = await sandboxDir()
+    await writeFile(join(root, '.git'), 'gitdir: C:/somewhere/.git/worktrees/x\n')
+    return root
+  }
+  async function headless(steps: Step[], over: { cwd?: string; maxSteps?: number; allowShell?: string[]; controller?: AbortController; prompt?: string } = {}) {
+    const lines: string[] = []
+    const shellRan: string[] = []
+    const controller = over.controller ?? new AbortController()
+    const code = await runHeadless({
+      prompt: over.prompt ?? 'do the thing',
+      cwd: over.cwd ?? (await worktree()),
+      model: fakeModel(steps),
+      writeLine: (l) => lines.push(l),
+      signal: controller.signal,
+      maxSteps: over.maxSteps,
+      allowShell: over.allowShell,
+      shell: async (command) => (shellRan.push(command), { exitCode: 0, output: 'ran', timedOut: false }),
+    })
+    return { code, lines, events: lines.map((l) => JSON.parse(l)), shellRan }
+  }
+
+  it('tells a linked worktree from a main checkout', async () => {
+    const { root } = await sandboxDir()
+    expect(await isLinkedWorktree(root)).toBe(false)
+    await mkdir(join(root, '.git'))
+    expect(await isLinkedWorktree(root)).toBe(false)
+    expect(await isLinkedWorktree(await worktree())).toBe(true)
+  })
+
+  it('refuses to start outside a linked worktree, without calling the model', async () => {
+    const { root } = await sandboxDir()
+    await mkdir(join(root, '.git'))
+    const r = await headless([], { cwd: root })
+    expect(r.code).toBe(EXIT_CODES.error)
+    expect(r.events).toHaveLength(1)
+    expect(r.events[0]).toMatchObject({ type: 'stop', reason: 'error' })
+    expect(r.events[0].error).toContain('not a linked git worktree')
+  })
+
+  it('edits a file, refuses shell, and writes one JSON object per line ending with stop', async () => {
+    const cwd = await worktree()
+    const r = await headless(
+      [
+        { text: 'Editing.', calls: [call('a', 'edit', { path: 'src/a.ts', old_string: 'beta = 2', new_string: 'beta = 3' }), call('b', 'shell', { command: 'pnpm test' })] },
+        { text: 'Changed beta.' },
+      ],
+      { cwd },
+    )
+    expect(r.code).toBe(0)
+    expect(await readFile(join(cwd, 'src', 'a.ts'), 'utf8')).toContain('beta = 3')
+    expect(r.lines.every((l) => !l.includes('\n'))).toBe(true)
+    expect(r.events.map((e) => e.type)).toEqual(['start', 'text', 'usage', 'tool-call', 'tool-result', 'tool-call', 'tool-result', 'text', 'usage', 'stop'])
+    expect(r.events[0]).toMatchObject({ type: 'start', model: 'fake:model', cwd, allowShell: [] })
+    expect(r.events[4]).toMatchObject({ id: 'a', status: 'ok' })
+    expect(r.events[6]).toMatchObject({ id: 'b', status: 'refused' })
+    expect(r.events.at(-1)).toEqual({ type: 'stop', reason: 'done' })
+    expect(r.shellRan).toEqual([])
+  })
+
+  it('runs an allowlisted command and nothing else', async () => {
+    const r = await headless(
+      [{ calls: [call('a', 'shell', { command: 'pnpm test' }), call('b', 'shell', { command: 'pnpm test; pnpm build' })] }, { text: 'ok' }],
+      { allowShell: ['pnpm test'] },
+    )
+    expect(r.shellRan).toEqual(['pnpm test'])
+    expect(r.events.filter((e) => e.type === 'tool-result').map((e) => e.status)).toEqual(['ok', 'refused'])
+  })
+
+  it('uses a distinct exit code for each stop reason', async () => {
+    const again: Step = { calls: [call('a', 'read', { path: 'src/a.ts' })] }
+    const cap = await headless([again, again, again], { maxSteps: 2 })
+    expect([cap.code, cap.events.at(-1)]).toEqual([EXIT_CODES['turn-cap'], { type: 'stop', reason: 'turn-cap' }])
+
+    const failed = await headless([{ throws: new Error('no credit') }])
+    expect([failed.code, failed.events.at(-1)]).toEqual([EXIT_CODES.error, { type: 'stop', reason: 'error', error: 'no credit' }])
+
+    const controller = new AbortController()
+    controller.abort()
+    const aborted = await headless([{ text: 'x' }], { controller })
+    expect([aborted.code, aborted.events.at(-1)]).toEqual([EXIT_CODES.aborted, { type: 'stop', reason: 'aborted' }])
+
+    const empty = await headless([], { prompt: '  ' })
+    expect(empty.code).toBe(EXIT_CODES.error)
+    expect(new Set(Object.values(EXIT_CODES)).size).toBe(4)
+  })
+})
+
+describe('system prompt', () => {
+  it('states the directory, the shell and the approval rules for each mode', () => {
+    const interactive = buildSystemPrompt({ cwd: 'C:\\repo', mode: 'interactive' })
+    expect(interactive).toContain('Working directory: C:\\repo')
+    expect(interactive).toContain('PowerShell')
+    expect(interactive).toContain('shown to the owner first')
+    const headless = buildSystemPrompt({ cwd: 'C:\\wt', mode: 'headless' })
+    expect(headless).toContain('Every shell command is refused in this run')
+    expect(buildSystemPrompt({ cwd: 'C:\\wt', mode: 'headless', allowedShell: ['pnpm test'] })).toContain('`pnpm test`')
+  })
+})
