@@ -1,0 +1,19 @@
+operating-cabin includes code adapted from these projects.
+
+eve
+Copyright 2026 Vercel, Inc. and contributors
+Licensed under the Apache License, Version 2.0 (third_party/eve/LICENSE).
+https://github.com/vercel/eve
+
+  src/core/editMatching.ts is adapted from eve 1.0.0-rc.9
+  (packages/eve/src/tools/provided/edit-file.ts), by way of Gantry
+  (https://github.com/adamlefevre/gantry). Changes: it does no file access, and its
+  functions are exported for tests.
+
+pi
+Copyright (c) 2025 Mario Zechner
+Licensed under the MIT License (third_party/pi/LICENSE).
+https://github.com/badlogic/pi-mono
+
+  eve's edit_file, and so editMatching.ts, is adapted from pi's edit tool
+  (packages/coding-agent/src/core/tools/edit.ts and edit-diff.ts).
