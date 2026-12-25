@@ -49,4 +49,4 @@ A local `.env` (git-ignored, template in `.env.example`) holds `AI_GATEWAY_API_K
 
 ## Not built yet
 
-Backlog/roadmap view, adding repos from the UI (edit `config.json` for now), macOS/Linux session launch.
+Backlog/roadmap view, macOS/Linux session launch.
