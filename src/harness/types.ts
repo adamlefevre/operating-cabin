@@ -28,6 +28,14 @@ export interface Usage {
   inputTokens?: number
   outputTokens?: number
   totalTokens?: number
+  /** The model that served this step, as the provider reports it. With a router such as `gateway:vercel/auto` it differs from the setting and can change from step to step. */
+  model?: string
+  /** The upstream provider that served this step, when a gateway reports one. */
+  provider?: string
+  /** The gateway's id for this step, for looking the request up afterwards. */
+  generationId?: string
+  /** What the gateway says this step cost, in US dollars. */
+  cost?: number
 }
 
 export interface ToolCall {

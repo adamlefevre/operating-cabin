@@ -90,6 +90,7 @@ Steps 1 to 11 are built and covered by `pnpm test` (offline). On 2026-12-24 one 
 - **`.git` is refused by the file tools**, as well as `.env*`, so a run cannot rewrite a worktree's `.git` file or hooks.
 - **A refusal or tool error goes back as an `error-text` tool result**, starting with "Refused:" for a refusal, not as the SDK's `execution-denied` type, which not every provider handles.
 - **`guard.ts`** holds rules that apply under both policies: the file tools refuse private keys and credential files as well as `.env*` (templates such as `.env.example` are allowed); shell commands that name a secret file, force-push, push to `main` or `master`, or use `--no-verify` are refused without asking, even when allowlisted; and shell commands do not inherit the provider keys.
+- **Each step's usage says what served it.** As well as tokens, the usage event carries `model`, `provider`, `generationId` and `cost` (US dollars) from the AI Gateway's response metadata; fields the provider does not report are left out. Direct providers give only `model`, which the SDK sets to the requested model if the response names none. Headless writes all of them on the usage line; the interactive line shows the model. If the gateway marks no attempt as successful, `model` falls back to its routing name, which can be the router itself.
 - **`tests/harness-model.test.ts`** checks `model.ts` against the AI SDK's own mock model: one SDK call per step, and the history our loop builds is accepted back.
 
 ## The other implementation (`cabin`, commit `fe4f1c4`)
