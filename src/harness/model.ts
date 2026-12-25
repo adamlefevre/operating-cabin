@@ -48,6 +48,30 @@ function languageModel(setting: string): LanguageModel {
   return gateway(modelId)
 }
 
+const text = (v: unknown): string | undefined => (typeof v === 'string' && v ? v : undefined)
+
+/**
+ * Which model and provider served a step. The AI Gateway reports this in its response metadata;
+ * a router such as `vercel/auto` picks a model per request, so the setting alone does not say.
+ * Direct providers send no gateway metadata, and only the response's model id is kept.
+ * Absent fields are left out, so the usage event stays the same shape as before for them.
+ */
+function served(responseModel: string | undefined, gatewayMeta: unknown): Partial<Usage> {
+  const meta = (gatewayMeta ?? {}) as Record<string, any>
+  const routing = (meta.routing ?? {}) as Record<string, any>
+  const attempts: any[] = Array.isArray(routing.modelAttempts) ? routing.modelAttempts : []
+  const model = text(attempts.find((a) => a?.success)?.canonicalSlug) ?? text(routing.canonicalSlug) ?? text(responseModel)
+  const provider = text(routing.finalProvider) ?? text(routing.resolvedProvider)
+  const generationId = text(meta.generationId)
+  const cost = Number(meta.cost)
+  return {
+    ...(model && { model }),
+    ...(provider && { provider }),
+    ...(generationId && { generationId }),
+    ...(meta.cost != null && meta.cost !== '' && Number.isFinite(cost) && { cost }),
+  }
+}
+
 export function createModel(setting: string): Model {
   return adaptModel(setting, languageModel(setting))
 }
@@ -71,7 +95,12 @@ export function adaptModel(id: string, model: LanguageModel): Model {
         if (part.type === 'text-delta') yield { type: 'text', text: part.text }
         else if (part.type === 'tool-call') yield { type: 'tool-call', call: { id: part.toolCallId, name: part.toolName, input: part.input } }
         else if (part.type === 'finish-step') {
-          usage = { inputTokens: part.usage.inputTokens, outputTokens: part.usage.outputTokens, totalTokens: part.usage.totalTokens }
+          usage = {
+            inputTokens: part.usage.inputTokens,
+            outputTokens: part.usage.outputTokens,
+            totalTokens: part.usage.totalTokens,
+            ...served(part.response.modelId, part.providerMetadata?.gateway),
+          }
         } else if (part.type === 'error') throw part.error
       }
       if (signal.aborted) return

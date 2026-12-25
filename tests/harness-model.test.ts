@@ -40,9 +40,32 @@ describe('model adapter over the AI SDK', () => {
   it('streams text and reports usage', async () => {
     const { result, events, prompts } = await turn([[...textChunks('hello'), finish('stop')]])
     expect(result.stop).toBe('done')
-    expect(events).toEqual([{ type: 'text', text: 'hello' }, { type: 'usage', usage: { inputTokens: 7, outputTokens: 3, totalTokens: 10 } }])
+    expect(events).toEqual([{ type: 'text', text: 'hello' }, { type: 'usage', usage: { inputTokens: 7, outputTokens: 3, totalTokens: 10, model: 'mock-model-id' } }])
     expect(prompts).toHaveLength(1)
     expect(prompts[0][0]).toMatchObject({ role: 'system', content: 'be brief' })
+  })
+
+  it('records which model and provider the gateway used for a step', async () => {
+    const gateway = {
+      generationId: 'gen_1',
+      cost: '0.0042',
+      routing: {
+        originalModelId: 'vercel/auto',
+        canonicalSlug: 'vercel/auto',
+        finalProvider: 'acme',
+        modelAttempts: [{ canonicalSlug: 'acme/small', success: false }, { canonicalSlug: 'acme/large', success: true }],
+      },
+    }
+    const { events } = await turn([[...textChunks('hello'), { ...finish('stop'), providerMetadata: { gateway } }]])
+    expect(events.at(-1)).toEqual({
+      type: 'usage',
+      usage: { inputTokens: 7, outputTokens: 3, totalTokens: 10, model: 'acme/large', provider: 'acme', generationId: 'gen_1', cost: 0.0042 },
+    })
+  })
+
+  it('falls back to the model id in the response when there is no gateway metadata', async () => {
+    const { events } = await turn([[{ type: 'response-metadata', modelId: 'direct-model' }, ...textChunks('hello'), finish('stop')]])
+    expect(events.at(-1)).toMatchObject({ type: 'usage', usage: { model: 'direct-model' } })
   })
 
   it('makes one model call per step and sends our tool result back in a form the SDK accepts', async () => {

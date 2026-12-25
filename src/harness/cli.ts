@@ -49,8 +49,8 @@ export async function runInteractive(opts: { model: Model; cwd: string; maxSteps
       out(`  [${event.name} ${event.status}] ${visible(firstLines)}\n`)
     } else {
       endLine()
-      const { inputTokens, outputTokens } = event.usage
-      out(`  (tokens: ${inputTokens ?? '?'} in, ${outputTokens ?? '?'} out)\n`)
+      const { inputTokens, outputTokens, model } = event.usage
+      out(`  (tokens: ${inputTokens ?? '?'} in, ${outputTokens ?? '?'} out${model ? `, ${visible(model)}` : ''})\n`)
     }
   }
 
