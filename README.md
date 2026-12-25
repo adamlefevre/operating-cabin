@@ -13,9 +13,7 @@ Needs Node, pnpm and the `gh` CLI logged in.
     pnpm install
     pnpm dev
 
-Add repos by editing `config.json` in the app's data folder (`%APPDATA%\operating-cabin\config.json` on Windows):
-
-    { "repos": [{ "slug": "adamlefevre/gantry", "path": "C:\\Users\\adam_\\gantry" }], "focus": null }
+Add or remove repos from the sidebar using each repo's GitHub slug (`owner/name`) and absolute local checkout path. Settings are stored in `config.json` in the app's data folder (`%APPDATA%\operating-cabin\config.json` on Windows).
 
 ## Cost accuracy
 

@@ -7,7 +7,7 @@ import { createCore } from '../src/core/core'
 import { costOfTranscript, DEFAULT_PRICES } from '../src/core/cost'
 import { fetchAllIssues } from '../src/core/github'
 import { sessionCommand } from '../src/core/launch'
-import { sessionInRepo } from '../src/shared/match'
+import { errorMessage, sessionInRepo, validateRepo } from '../src/shared/match'
 
 const line = (o: unknown) => JSON.stringify(o)
 const asst = (id: string, usage: object, model = 'claude-sonnet-5-5') =>
@@ -112,5 +112,34 @@ describe('match', () => {
     expect(sessionInRepo(s('C:\\Users\\x\\a\\src'), repo)).toBe(true)
     expect(sessionInRepo(s('C:\\Users\\x\\a-other'), repo)).toBe(false)
     expect(sessionInRepo(s(null), repo)).toBe(false)
+  })
+
+  it('validates repo slugs and absolute checkout paths', () => {
+    expect(validateRepo({ slug: 'adamlefevre/gantry', path: 'C:\\Users\\adam_\\gantry' })).toBeNull()
+    expect(validateRepo({ slug: '  my-org.1/my_repo-2  ', path: '  C:/Users/adam_/gantry  ' })).toBeNull()
+    expect(validateRepo({ slug: 'o/a', path: '/home/adam/gantry' })).toBeNull()
+    expect(validateRepo({ slug: 'o/a', path: '\\\\server\\share\\gantry' })).toBeNull()
+
+    expect(validateRepo({ slug: '', path: 'C:\\a' })).not.toBeNull()
+    expect(validateRepo({ slug: 'no-slash', path: 'C:\\a' })).not.toBeNull()
+    expect(validateRepo({ slug: 'a/b/c', path: 'C:\\a' })).not.toBeNull()
+    expect(validateRepo({ slug: 'bad slug/a', path: 'C:\\a' })).not.toBeNull()
+    expect(validateRepo({ slug: 'https://github.com/o/a', path: 'C:\\a' })).not.toBeNull()
+
+    expect(validateRepo({ slug: 'o/a', path: '' })).not.toBeNull()
+    expect(validateRepo({ slug: 'o/a', path: '   ' })).not.toBeNull()
+    expect(validateRepo({ slug: 'o/a', path: 'relative/path' })).not.toBeNull()
+    expect(validateRepo({ slug: 'o/a', path: './repo' })).not.toBeNull()
+    expect(validateRepo({ slug: 'o/a', path: 'C:relative' })).not.toBeNull()
+    expect(validateRepo({ slug: 'o/a', path: '\\root-relative' })).not.toBeNull()
+    expect(validateRepo({ slug: 'o/a', path: '\\\\server' })).not.toBeNull()
+  })
+
+  it('strips Electron IPC wrapper prefixes from error messages', () => {
+    expect(errorMessage(new Error("Error invoking remote method 'api:addRepo': Error: Invalid repo slug: bad"))).toBe(
+      'Invalid repo slug: bad',
+    )
+    expect(errorMessage(new Error('Plain failure'))).toBe('Plain failure')
+    expect(errorMessage('raw string')).toBe('raw string')
   })
 })

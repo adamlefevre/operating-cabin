@@ -1,14 +1,50 @@
-import { useEffect, useMemo } from 'react'
-import { sessionInRepo, totalUsd } from '../shared/match'
+import { useEffect, useMemo, useState } from 'react'
+import { errorMessage, sessionInRepo, totalUsd } from '../shared/match'
 import { useStore } from './state'
 
 const usd = (n: number) => `$${n.toFixed(2)}`
 
 export function App() {
-  const { config, issues, errors, sessions, label, loading, refresh, setFocus, setLabel } = useStore()
+  const { config, issues, errors, sessions, label, loading, refresh, setFocus, addRepo, removeRepo, setLabel } =
+    useStore()
+  const [slug, setSlug] = useState('')
+  const [path, setPath] = useState('')
+  const [adding, setAdding] = useState(false)
+  const [addError, setAddError] = useState<string | null>(null)
+  const [removing, setRemoving] = useState<string | null>(null)
+  const [removeError, setRemoveError] = useState<string | null>(null)
+
   useEffect(() => {
     void refresh()
   }, [refresh])
+
+  async function handleAdd() {
+    if (adding) return
+    setAddError(null)
+    setAdding(true)
+    try {
+      await addRepo({ slug, path })
+      setSlug('')
+      setPath('')
+    } catch (err) {
+      setAddError(errorMessage(err))
+    } finally {
+      setAdding(false)
+    }
+  }
+
+  async function handleRemove(target: string) {
+    if (removing) return
+    setRemoveError(null)
+    setRemoving(target)
+    try {
+      await removeRepo(target)
+    } catch (err) {
+      setRemoveError(errorMessage(err))
+    } finally {
+      setRemoving(null)
+    }
+  }
 
   const focusRepo = config.repos.find((r) => r.slug === config.focus) ?? null
 
@@ -30,29 +66,98 @@ export function App() {
 
   return (
     <div className="flex h-full">
-      <aside className="w-56 shrink-0 border-r border-white/10 p-3">
+      <aside className="flex w-60 shrink-0 flex-col overflow-y-auto border-r border-white/10 p-3">
         <h1 className="mb-3 text-sm font-semibold tracking-wide text-white/60 uppercase">Operating Cabin</h1>
         <button
+          type="button"
           className={`mb-1 block w-full rounded px-2 py-1 text-left ${!focusRepo ? 'bg-white/10' : 'hover:bg-white/5'}`}
           onClick={() => void setFocus(null)}
         >
           All repos
         </button>
         {config.repos.map((r) => (
-          <button
-            key={r.slug}
-            className={`mb-1 block w-full rounded px-2 py-1 text-left ${config.focus === r.slug ? 'bg-white/10' : 'hover:bg-white/5'}`}
-            onClick={() => void setFocus(r.slug)}
-          >
-            {r.slug.split('/')[1]}
-          </button>
+          <div key={r.slug} className="mb-1 flex items-center gap-1">
+            <button
+              type="button"
+              className={`min-w-0 flex-1 truncate rounded px-2 py-1 text-left ${config.focus === r.slug ? 'bg-white/10' : 'hover:bg-white/5'}`}
+              title={`${r.slug}\n${r.path}`}
+              onClick={() => void setFocus(r.slug)}
+            >
+              {r.slug.split('/')[1]}
+            </button>
+            <button
+              type="button"
+              className="shrink-0 rounded px-1.5 py-1 text-xs text-white/30 hover:bg-white/10 hover:text-white disabled:opacity-40"
+              aria-label={`Remove ${r.slug}`}
+              title={`Remove ${r.slug}`}
+              disabled={removing !== null}
+              onClick={() => void handleRemove(r.slug)}
+            >
+              ×
+            </button>
+          </div>
         ))}
         {config.repos.length === 0 && (
-          <p className="text-xs text-white/50">
-            No repos yet. Add them to config.json in the app data folder (see README).
+          <p className="mt-1 text-xs text-white/50">
+            No repos yet. Add one below to track its issues and sessions.
           </p>
         )}
-        <button className="mt-4 text-xs text-white/50 hover:text-white" onClick={() => void refresh()}>
+        {removeError && (
+          <p role="alert" className="mt-2 rounded border border-red-500/40 bg-red-500/10 px-2 py-1 text-xs text-red-200">
+            {removeError}
+          </p>
+        )}
+
+        <form
+          className="mt-4 flex flex-col gap-2 border-t border-white/10 pt-3"
+          noValidate
+          onSubmit={(e) => {
+            e.preventDefault()
+            void handleAdd()
+          }}
+        >
+          <h2 className="text-xs font-semibold tracking-wide text-white/50 uppercase">Add repo</h2>
+          <label className="flex flex-col gap-1 text-xs text-white/60">
+            GitHub slug
+            <input
+              type="text"
+              value={slug}
+              onChange={(e) => setSlug(e.target.value)}
+              placeholder="owner/name"
+              disabled={adding}
+              className="w-full rounded border border-white/15 bg-white/5 px-2 py-1 text-xs text-white placeholder:text-white/30 focus:border-white/40 focus:outline-none disabled:opacity-50"
+            />
+          </label>
+          <label className="flex flex-col gap-1 text-xs text-white/60">
+            Local checkout path
+            <input
+              type="text"
+              value={path}
+              onChange={(e) => setPath(e.target.value)}
+              placeholder="C:\Users\you\repo"
+              disabled={adding}
+              className="w-full rounded border border-white/15 bg-white/5 px-2 py-1 text-xs text-white placeholder:text-white/30 focus:border-white/40 focus:outline-none disabled:opacity-50"
+            />
+          </label>
+          {addError && (
+            <p role="alert" className="rounded border border-red-500/40 bg-red-500/10 px-2 py-1 text-xs text-red-200">
+              {addError}
+            </p>
+          )}
+          <button
+            type="submit"
+            disabled={adding}
+            className="rounded border border-white/15 bg-white/5 px-2 py-1 text-xs font-medium hover:bg-white/10 disabled:opacity-50"
+          >
+            {adding ? 'Adding…' : 'Add repo'}
+          </button>
+        </form>
+
+        <button
+          type="button"
+          className="mt-4 self-start text-xs text-white/50 hover:text-white"
+          onClick={() => void refresh()}
+        >
           {loading ? 'Refreshing…' : 'Refresh'}
         </button>
       </aside>
