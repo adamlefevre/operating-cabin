@@ -34,6 +34,19 @@ Sibling of the `home` repo; mirrors church-triumphant's layout.
 - `pnpm test` (vitest, offline), `pnpm typecheck`, `pnpm build`, `pnpm dev`
 - `pnpm harness --model provider:model` (or set `HARNESS_MODEL`); `pnpm harness --help` for headless flags. Provider keys come from the environment; the harness never reads them itself.
 
+## Making changes through the harness
+
+Ordinary changes to this repo go through the harness, so that its faults show up and get fixed. Details: "Claude Code as operator" in `docs/harness-plan.md`.
+
+1. Create a git worktree on a new branch for the task.
+2. From the main checkout, run `pnpm -s harness --headless --cwd <worktree> "<task>"`. Stdout is JSON lines; save it as the transcript. Leave `--allow-shell` off unless the task needs a command.
+3. Read the transcript and the diff, then run `pnpm test` and `pnpm typecheck` yourself. Nothing reaches a real branch until the diff has been reviewed.
+4. If the result is bad, find the cause in the transcript (system prompt, tool description, tool result), fix it in the harness and rerun.
+
+Exceptions: change `src/harness/` directly, never through the harness, and work directly when the owner asks for that. When you switch back to working directly, say why in one line.
+
+A local `.env` (git-ignored, template in `.env.example`) holds `AI_GATEWAY_API_KEY` and `HARNESS_MODEL`. Node loads it for `pnpm harness`; never open it.
+
 ## Not built yet
 
 Backlog/roadmap view, adding repos from the UI (edit `config.json` for now), macOS/Linux session launch.

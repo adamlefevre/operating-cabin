@@ -79,7 +79,9 @@ Headless, started by Claude Code in a git worktree, the harness:
 
 ## Status
 
-Steps 1 to 11 are built and covered by `pnpm test` (offline). Not yet done: every live run under "Verify", because no provider key was available when the code was written. What differs from the steps above:
+Steps 1 to 11 are built and covered by `pnpm test` (offline). On 2026-12-24 one headless run in a worktree succeeded on `gateway:vercel/auto`, started by Claude Code with the diff reviewed, and the "use the harness" instruction was added to `CLAUDE.md`. Not yet done: the interactive walk of the "Done when" list, a live run on a second provider, and a live shell refusal (the model in that run never tried a command). What differs from the steps above:
+
+- **A local `.env` is loaded by Node, not by the harness.** The `harness` script passes `--env-file-if-exists=.env`, so the key and `HARNESS_MODEL` can live in a git-ignored `.env` (template: `.env.example`). The harness code still never reads the file.
 
 - **`main.ts` is the entry point.** It parses arguments and calls `cli.ts` or `headless.ts`. Our own contracts (model, tool, policy, sink) are in `types.ts`.
 - **`--cwd <dir>`.** A fresh worktree has no `node_modules`, so a headless run is started from the main checkout and pointed at the worktree: `pnpm -s harness --headless --cwd <worktree> --model <provider:model> "<task>"`. The worktree check applies to that directory. pnpm's own banner goes to stderr, so stdout is JSON lines only.
