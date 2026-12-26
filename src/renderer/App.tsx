@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react'
-import { errorMessage, sessionInRepo, totalUsd } from '../shared/match'
+import { errorMessage, sessionInRepo, totalUsd, windowTitle } from '../shared/match'
 import { useStore } from './state'
 
 const usd = (n: number) => `$${n.toFixed(2)}`
@@ -17,6 +17,11 @@ export function App() {
   useEffect(() => {
     void refresh()
   }, [refresh])
+
+  // Electron copies the document title to the native window title.
+  useEffect(() => {
+    document.title = windowTitle(config.focus)
+  }, [config.focus])
 
   async function handleAdd() {
     if (adding) return

@@ -6,6 +6,8 @@ A desktop cockpit for Claude Code. Run it alongside your terminal to see:
 - estimated cost per session, per repo and in total, from Claude Code's local transcripts
 - a repo focus toggle that filters everything above
 
+The window title is `<owner>/<repo> - Operating Cabin` while a repo is focused, so time trackers that record window titles can tell which repo you are in.
+
 ## Run
 
 Needs Node, pnpm and the `gh` CLI logged in.

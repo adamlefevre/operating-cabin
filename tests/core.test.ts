@@ -7,7 +7,7 @@ import { createCore } from '../src/core/core'
 import { costOfTranscript, DEFAULT_PRICES } from '../src/core/cost'
 import { fetchAllIssues } from '../src/core/github'
 import { sessionCommand } from '../src/core/launch'
-import { errorMessage, sessionInRepo, validateRepo } from '../src/shared/match'
+import { errorMessage, sessionInRepo, validateRepo, windowTitle } from '../src/shared/match'
 
 const line = (o: unknown) => JSON.stringify(o)
 const asst = (id: string, usage: object, model = 'claude-sonnet-5-5') =>
@@ -105,6 +105,11 @@ describe('config + core', () => {
 })
 
 describe('match', () => {
+  it('names the focused repo in the window title', () => {
+    expect(windowTitle('me/a')).toBe('me/a - Operating Cabin')
+    expect(windowTitle(null)).toBe('Operating Cabin')
+  })
+
   const repo = { slug: 'o/a', path: 'C:\\Users\\x\\a' }
   const s = (repoPath: string | null) => ({ repoPath }) as never
   it('matches the checkout and subdirs case-insensitively, but not siblings with a shared prefix', () => {
