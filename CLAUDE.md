@@ -47,6 +47,10 @@ Exceptions: change `src/harness/` directly, never through the harness, and work 
 
 A local `.env` (git-ignored, template in `.env.example`) holds `AI_GATEWAY_API_KEY` and `HARNESS_MODEL`. Node loads it for `pnpm harness`; never open it.
 
+## Roadmap
+
+Read `roadmap.md` before starting work. In the pull request that finishes a task, move it to Done with the date and PR link. Don't set epics, sprint dates or priorities yourself; write a `**Question:**` for the owner.
+
 ## Not built yet
 
 Backlog/roadmap view, macOS/Linux session launch.
