@@ -20,7 +20,6 @@ It is built and tested offline. Still to do before it is done:
 
 **Dates:** week of 2026-12-21 to 2026-12-31
 
-- [ ] Show the focused repo in the window title ([PR 16](https://github.com/adamlefevre/operating-cabin/pull/16) open)
 - [ ] [#5](https://github.com/adamlefevre/operating-cabin/issues/5) Make the harness transcript explain each step
 - [ ] [#6](https://github.com/adamlefevre/operating-cabin/issues/6) Stop a harness run at a cost limit
 - [ ] [#12](https://github.com/adamlefevre/operating-cabin/issues/12) Resume a harness run with feedback
@@ -49,6 +48,7 @@ No issue yet:
 
 Newest first. Keep about ten; older entries stay in git history.
 
+- 2026-12-25: Show the focused repo in the window title ([PR 16](https://github.com/adamlefevre/operating-cabin/pull/16))
 - 2026-12-24: Record which model served each harness step ([#4](https://github.com/adamlefevre/operating-cabin/issues/4), [PR 14](https://github.com/adamlefevre/operating-cabin/pull/14))
 - 2026-12-24: Tell agent skills where issues, labels and domain docs live ([PR 13](https://github.com/adamlefevre/operating-cabin/pull/13))
 - 2026-12-24: Add and remove repos from the sidebar ([PR 3](https://github.com/adamlefevre/operating-cabin/pull/3))
