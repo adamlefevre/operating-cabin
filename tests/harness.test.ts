@@ -1,5 +1,5 @@
-import { mkdir, mkdtemp, readFile, realpath, symlink, writeFile } from 'node:fs/promises'
-import { tmpdir } from 'node:os'
+import { mkdir, mkdtemp, readdir, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises'
+import { homedir, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
 import { guardCommand, HIDDEN_ENV, isSecretPath, withoutProviderKeys } from '../src/harness/guard'
@@ -7,6 +7,7 @@ import { EXIT_CODES, isLinkedWorktree, parseMaxCost, runHeadless, worktreePolicy
 import { runTurn } from '../src/harness/loop'
 import { describeCall, interactivePolicy, visible } from '../src/harness/permissions'
 import { buildSystemPrompt } from '../src/harness/prompt'
+import { loadRun, newRunId, RUNS_DIR } from '../src/harness/runs'
 import { capOutput, createTools, LIMITS, resolveInside, type ShellExec } from '../src/harness/tools'
 import type { ApprovalPolicy, HarnessEvent, Message, Model, Tool, ToolCall } from '../src/harness/types'
 
@@ -535,6 +536,7 @@ describe('headless', () => {
     await writeFile(join(root, '.git'), 'gitdir: C:/somewhere/.git/worktrees/x\n')
     return root
   }
+  const newRunsDir = async () => join((await sandboxDir()).base, 'runs')
   async function headless(steps: Step[], over: { cwd?: string; maxSteps?: number; maxCost?: number; allowShell?: string[]; controller?: AbortController; prompt?: string } = {}) {
     const lines: string[] = []
     const shellRan: string[] = []
@@ -542,6 +544,7 @@ describe('headless', () => {
     const code = await runHeadless({
       prompt: over.prompt ?? 'do the thing',
       cwd: over.cwd ?? (await worktree()),
+      runsDir: await newRunsDir(),
       model: fakeModel(steps),
       writeLine: (l) => lines.push(l),
       signal: controller.signal,
@@ -571,7 +574,7 @@ describe('headless', () => {
           yield* inner.stream(request)
         },
       }
-      await runHeadless({ prompt: 'hi', cwd: await worktree(), model: slow, writeLine: (l) => lines.push(JSON.parse(l)), signal: new AbortController().signal })
+      await runHeadless({ prompt: 'hi', cwd: await worktree(), runsDir: await newRunsDir(), model: slow, writeLine: (l) => lines.push(JSON.parse(l)), signal: new AbortController().signal })
       expect(lines.map((l) => [l.type, l.time])).toEqual([
         ['start', '2026-01-01T00:00:00.000Z'],
         ['text', '2026-01-01T00:01:30.000Z'],
@@ -617,7 +620,7 @@ describe('headless', () => {
     expect(r.events[0]).toMatchObject({ type: 'start', model: 'fake:model', cwd, allowShell: [] })
     expect(r.events[4]).toMatchObject({ id: 'a', status: 'ok' })
     expect(r.events[6]).toMatchObject({ id: 'b', status: 'refused' })
-    expect(r.events.at(-1)).toEqual({ type: 'stop', reason: 'done', knownCost: 0, stepsWithoutCost: 2 })
+    expect(r.events.at(-1)).toEqual({ type: 'stop', reason: 'done', run: expect.any(String), knownCost: 0, stepsWithoutCost: 2 })
     expect(r.shellRan).toEqual([])
   })
 
@@ -633,19 +636,19 @@ describe('headless', () => {
   it('uses a distinct exit code for each stop reason', async () => {
     const again: Step = { calls: [call('a', 'read', { path: 'src/a.ts' })] }
     const cap = await headless([again, again, again], { maxSteps: 2 })
-    expect([cap.code, cap.events.at(-1)]).toEqual([EXIT_CODES['turn-cap'], { type: 'stop', reason: 'turn-cap', knownCost: 0, stepsWithoutCost: 2 }])
+    expect([cap.code, cap.events.at(-1)]).toEqual([EXIT_CODES['turn-cap'], { type: 'stop', reason: 'turn-cap', run: expect.any(String), knownCost: 0, stepsWithoutCost: 2 }])
 
     const failed = await headless([{ throws: new Error('no credit') }])
-    expect([failed.code, failed.events.at(-1)]).toEqual([EXIT_CODES.error, { type: 'stop', reason: 'error', error: 'no credit', knownCost: 0, stepsWithoutCost: 1 }])
+    expect([failed.code, failed.events.at(-1)]).toEqual([EXIT_CODES.error, { type: 'stop', reason: 'error', error: 'no credit', run: expect.any(String), knownCost: 0, stepsWithoutCost: 1 }])
 
     const controller = new AbortController()
     controller.abort()
     const aborted = await headless([{ text: 'x' }], { controller })
-    expect([aborted.code, aborted.events.at(-1)]).toEqual([EXIT_CODES.aborted, { type: 'stop', reason: 'aborted', knownCost: 0, stepsWithoutCost: 0 }])
+    expect([aborted.code, aborted.events.at(-1)]).toEqual([EXIT_CODES.aborted, { type: 'stop', reason: 'aborted', run: expect.any(String), knownCost: 0, stepsWithoutCost: 0 }])
 
     const spent = await headless([{ ...again, cost: 0.3 }, { ...again, cost: 0.3 }, again], { maxCost: 0.5 })
     expect(spent.events[0]).toMatchObject({ type: 'start', maxCost: 0.5 })
-    expect([spent.code, spent.events.at(-1)]).toEqual([EXIT_CODES['cost-limit'], { type: 'stop', reason: 'cost-limit', knownCost: 0.6, stepsWithoutCost: 0 }])
+    expect([spent.code, spent.events.at(-1)]).toEqual([EXIT_CODES['cost-limit'], { type: 'stop', reason: 'cost-limit', run: expect.any(String), knownCost: 0.6, stepsWithoutCost: 0 }])
 
     const empty = await headless([], { prompt: '  ' })
     expect(empty.code).toBe(EXIT_CODES.error)
@@ -655,6 +658,182 @@ describe('headless', () => {
   it('takes only a positive number as a cost limit', () => {
     expect(parseMaxCost('0.5')).toBe(0.5)
     for (const bad of ['0', '-1', '', ' ', 'abc', '$5', '1,5', 'NaN', 'Infinity']) expect(() => parseMaxCost(bad)).toThrow(/positive number/)
+  })
+})
+
+describe('resuming a headless run', () => {
+  const read: Step = { text: 'Looking.', calls: [call('a', 'read', { path: 'src/a.ts' }), call('b', 'shell', { command: 'pnpm test' })] }
+
+  async function setup() {
+    const { base, root } = await sandboxDir()
+    await writeFile(join(root, '.git'), 'gitdir: C:/somewhere/.git/worktrees/x\n')
+    const runsDir = join(base, 'runs')
+    const run = async (steps: Step[], prompt: string, over: Partial<Parameters<typeof runHeadless>[0]> = {}) => {
+      const lines: any[] = []
+      const model = fakeModel(steps)
+      const code = await runHeadless({
+        prompt,
+        cwd: root,
+        runsDir,
+        model,
+        writeLine: (l) => lines.push(JSON.parse(l)),
+        signal: new AbortController().signal,
+        shell: async () => ({ exitCode: 0, output: 'ran', timedOut: false }),
+        ...over,
+      })
+      return { code, lines, start: lines[0], stop: lines.at(-1), requests: model.requests }
+    }
+    return { root, runsDir, run }
+  }
+
+  it('saves runs in the home folder, not in the repo', () => {
+    expect(RUNS_DIR.startsWith(homedir())).toBe(true)
+    expect(RUNS_DIR.startsWith(process.cwd())).toBe(false)
+  })
+
+  it('saves the whole history and reports the run id on the start and stop lines', async () => {
+    const { root, runsDir, run } = await setup()
+    const first = await run([read, { text: 'Done.' }], 'do it')
+    expect(first.start.run).toMatch(/^\d{8}-\d{6}-[0-9a-f]{8}$/)
+    expect(first.stop.run).toBe(first.start.run)
+    const saved = await loadRun(runsDir, first.start.run)
+    expect(saved).toMatchObject({ id: first.start.run, model: 'fake:model', cwd: root })
+    expect(saved.history.map((m) => m.role)).toEqual(['user', 'assistant', 'tool', 'assistant'])
+    expect(saved.history.slice(0, 3)).toEqual(first.requests[1])
+    expect(await readdir(runsDir)).toEqual([`${first.start.run}.json`]) // no temporary file left behind
+  })
+
+  it('carries on with the feedback as the next user message, in the same worktree, more than once', async () => {
+    const { root, runsDir, run } = await setup()
+    const { start: { run: id } } = await run([read, { text: 'Done.' }], 'do it')
+    const before = (await loadRun(runsDir, id)).history
+
+    const edit: Step = { calls: [call('c', 'edit', { path: 'src/a.ts', old_string: 'beta = 2', new_string: 'beta = 3' })] }
+    // Another directory is passed on purpose: the run's own worktree wins.
+    const second = await run([edit, { text: 'Fixed.' }], 'a test failed', { cwd: tmpdir(), resume: await loadRun(runsDir, id) })
+    expect(second.code).toBe(0)
+    expect(second.start).toMatchObject({ run: id, resumed: true, cwd: root })
+    expect(second.requests[0]).toEqual([...before, { role: 'user', content: 'a test failed' }])
+    expect(await readFile(join(root, 'src', 'a.ts'), 'utf8')).toContain('beta = 3')
+
+    const third = await run([{ text: 'Sure.' }], 'and now this', { resume: await loadRun(runsDir, id) })
+    expect(third.requests[0].filter((m) => m.role === 'user').map((m) => m.content)).toEqual(['do it', 'a test failed', 'and now this'])
+    expectValid((await loadRun(runsDir, id)).history)
+  })
+
+  it('can resume a run however it ended, with one result for every tool call', async () => {
+    const { runsDir, run } = await setup()
+    const between = new AbortController()
+    const midStep = new AbortController()
+    const ended = {
+      done: await run([read, { text: 'Done.' }], 'go'),
+      'turn-cap': await run([read], 'go', { maxSteps: 1 }),
+      'cost-limit': await run([{ ...read, cost: 1 }], 'go', { maxCost: 1 }),
+      error: await run([read, { throws: new Error('overloaded') }], 'go'),
+      // Aborted while the first of the step's two calls runs, so the second never does.
+      aborted: await run([{ calls: [call('a', 'shell', { command: 'x' }), call('b', 'shell', { command: 'x' })] }], 'go', {
+        signal: between.signal,
+        allowShell: ['x'],
+        shell: async () => (between.abort(), { exitCode: 0, output: 'ran', timedOut: false }),
+      }),
+    }
+    for (const [reason, first] of Object.entries(ended)) {
+      expect(first.stop).toMatchObject({ reason, run: first.start.run })
+      const next = await run([{ text: 'ok' }], 'carry on', { resume: await loadRun(runsDir, first.start.run) })
+      expect(next.code).toBe(0)
+      expect(next.requests[0].at(-1)).toEqual({ role: 'user', content: 'carry on' })
+      expectValid(next.requests[0])
+      expect(next.requests[0].some((m) => m.role === 'tool')).toBe(true)
+    }
+
+    // Aborted part-way through the very first step: only the prompt is left, and that can be resumed too.
+    const pending = run([{ text: 'Let me', hangUntilAbort: true }], 'go', { signal: midStep.signal })
+    setTimeout(() => midStep.abort(), 5)
+    const cut = await pending
+    const next = await run([{ text: 'ok' }], 'carry on', { resume: await loadRun(runsDir, cut.stop.run) })
+    expect(next.requests[0]).toEqual([...user('go'), ...user('carry on')])
+  })
+
+  it('does not carry over the shell allowlist', async () => {
+    const { runsDir, run } = await setup()
+    const first = await run([read, { text: 'ok' }], 'go', { allowShell: ['pnpm test'] })
+    const statuses = (r: typeof first) => r.lines.filter((l) => l.type === 'tool-result' && l.name === 'shell').map((l) => l.status)
+    expect(statuses(first)).toEqual(['ok'])
+    expect(await readFile(join(runsDir, `${first.start.run}.json`), 'utf8')).not.toContain('allowShell')
+
+    const second = await run([read, { text: 'ok' }], 'again', { resume: await loadRun(runsDir, first.start.run) })
+    expect(second.start.allowShell).toEqual([])
+    expect(statuses(second)).toEqual(['refused'])
+    const third = await run([read, { text: 'ok' }], 'again', { resume: await loadRun(runsDir, first.start.run), allowShell: ['pnpm test'] })
+    expect(statuses(third)).toEqual(['ok'])
+  })
+
+  it('refuses without calling the model when the worktree is gone or no feedback is given', async () => {
+    const { root, runsDir, run } = await setup()
+    const first = await run([{ text: 'Done.' }], 'go')
+    const resume = await loadRun(runsDir, first.start.run)
+
+    const silent = await run([], ' ', { resume })
+    expect(silent.lines).toMatchObject([{ type: 'stop', reason: 'error', error: expect.stringContaining('No feedback') }])
+
+    await rm(root, { recursive: true })
+    const gone = await run([], 'more', { resume })
+    expect(gone.code).toBe(EXIT_CODES.error)
+    expect(gone.lines).toMatchObject([{ type: 'stop', reason: 'error', error: expect.stringContaining('no longer exists') }])
+    expect([...silent.requests, ...gone.requests]).toEqual([])
+    expect(await loadRun(runsDir, resume.id)).toEqual(resume) // what was saved is untouched
+  })
+
+  it('says what is wrong with a missing or damaged run', async () => {
+    const { runsDir, run } = await setup()
+    const { start: { run: id } } = await run([read, { text: 'Done.' }], 'go')
+    const file = join(runsDir, `${id}.json`)
+    const good = JSON.parse(await readFile(file, 'utf8'))
+
+    await expect(loadRun(runsDir, newRunId())).rejects.toThrow(/There is no saved run/)
+    for (const id of ['', '../secret', `../runs/${good.id}`, good.id + '.json']) await expect(loadRun(runsDir, id)).rejects.toThrow(/is not a run id/)
+
+    const [prompt, assistant, tool, last] = good.history
+    const damaged: [string, unknown, RegExp][] = [
+      ['cut short', JSON.stringify(good).slice(0, 80), /not valid JSON/],
+      ['an unknown version', { ...good, version: 99 }, /version/],
+      ['no worktree', { ...good, cwd: undefined }, /cwd/],
+      ['another run', { ...good, id: newRunId() }, /it holds run/],
+      ['no messages', { ...good, history: [] }, /history/],
+      ['a bad role', { ...good, history: [{ role: 'system', content: 'x' }] }, /history\.0/],
+      ['no prompt', { ...good, history: [last] }, /start with a user message/],
+      ['a missing result', { ...good, history: [prompt, assistant, { ...tool, content: tool.content.slice(1) }, last] }, /"a" has no result/],
+      ['a missing last result', { ...good, history: [prompt, assistant] }, /"a" has no result/],
+      ['a repeated result', { ...good, history: [prompt, assistant, tool, tool, last] }, /without an open call/],
+    ]
+    for (const [name, content, why] of damaged) {
+      await writeFile(file, typeof content === 'string' ? content : JSON.stringify(content))
+      const failure = await loadRun(runsDir, id).then(() => undefined, (e: Error) => e.message)
+      expect(failure, name).toMatch(/is damaged and cannot be resumed/)
+      expect(failure, name).toMatch(why)
+    }
+  })
+
+  it('fails before calling the model when the run cannot be saved', async () => {
+    const { runsDir, run } = await setup()
+    await writeFile(runsDir, 'a file where the folder should be')
+    const r = await run([], 'go')
+    expect(r.lines).toMatchObject([{ type: 'stop', reason: 'error' }])
+    expect(r.requests).toEqual([])
+  })
+
+  it('warns, and leaves the run id off the stop line, when only the last save fails', async () => {
+    const { runsDir, run } = await setup()
+    const breakSaving = async () => {
+      await rm(runsDir, { recursive: true })
+      await writeFile(runsDir, 'in the way')
+      return { exitCode: 0, output: 'ran', timedOut: false }
+    }
+    const r = await run([{ calls: [call('a', 'shell', { command: 'x' })] }, { text: 'Done.' }], 'go', { allowShell: ['x'], shell: breakSaving })
+    expect(r.code).toBe(0)
+    expect(r.lines.at(-2)).toMatchObject({ type: 'warning', message: expect.stringContaining('could not be saved') })
+    expect(r.stop).toMatchObject({ reason: 'done' })
+    expect(r.stop).not.toHaveProperty('run')
   })
 })
 

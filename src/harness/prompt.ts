@@ -22,6 +22,7 @@ export function buildSystemPrompt({ cwd, mode, allowedShell = [] }: PromptOption
               ? `Only these exact shell commands are allowed, character for character: ${allowedShell.map((c) => `\`${c}\``).join(', ')}. Any other command is refused.`
               : 'Every shell command is refused in this run, so do not try to run tests or builds; say in your final message what should be run to check the change.'),
           'A refused call comes back as a tool result starting with "Refused:". Do not retry it; carry on without it.',
+          'A later user message is feedback from someone who reviewed your changes. Files may have changed since your last message, so read a file again before you edit it.',
         ]
 
   return [
