@@ -20,14 +20,13 @@ It is built and tested offline. Still to do before it is done:
 
 **Dates:** week of 2026-12-21 to 2026-12-31
 
-- [ ] [#6](https://github.com/adamlefevre/operating-cabin/issues/6) Stop a harness run at a cost limit
 - [ ] [#12](https://github.com/adamlefevre/operating-cabin/issues/12) Resume a harness run with feedback
 
 ## Next
 
 Grouped by what blocks what on GitHub, not by priority.
 
-After #6:
+Ready to start:
 
 - [ ] [#7](https://github.com/adamlefevre/operating-cabin/issues/7) Score the harness on a fixed task set
 
@@ -47,6 +46,7 @@ No issue yet:
 
 Newest first. Keep about ten; older entries stay in git history.
 
+- 2026-12-26: Stop a harness run at a cost limit ([#6](https://github.com/adamlefevre/operating-cabin/issues/6), [PR 19](https://github.com/adamlefevre/operating-cabin/pull/19))
 - 2026-12-26: Make the harness transcript explain each step ([#5](https://github.com/adamlefevre/operating-cabin/issues/5), [PR 18](https://github.com/adamlefevre/operating-cabin/pull/18))
 - 2026-12-25: Show the focused repo in the window title ([PR 16](https://github.com/adamlefevre/operating-cabin/pull/16))
 - 2026-12-24: Record which model served each harness step ([#4](https://github.com/adamlefevre/operating-cabin/issues/4), [PR 14](https://github.com/adamlefevre/operating-cabin/pull/14))
