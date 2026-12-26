@@ -19,7 +19,7 @@ Sibling of the `home` repo; mirrors church-triumphant's layout.
   - `types.ts`: our own contracts. `loop.ts`: the agent loop; it never touches a terminal.
   - `model.ts`: the only file that imports the AI SDK. `tools.ts`, `prompt.ts`.
   - `guard.ts`: secret-file names, blocked shell commands, and the provider keys hidden from commands. Don't loosen it without being asked, and test each rule both ways: what it blocks and what it must let through.
-  - `cli.ts` + `permissions.ts`: interactive caller. `headless.ts`: JSON-lines caller, linked git worktrees only. `main.ts`: entry point.
+  - `cli.ts` + `permissions.ts`: interactive caller. `headless.ts`: JSON-lines caller, linked git worktrees only. `runs.ts`: saved headless runs, in the home folder and never in a repo. `main.ts`: entry point.
 
 ## Conventions
 
@@ -41,7 +41,7 @@ Ordinary changes to this repo go through the harness, so that its faults show up
 1. Create a git worktree on a new branch for the task.
 2. From the main checkout, run `pnpm -s harness --headless --cwd <worktree> "<task>"`. Stdout is JSON lines; save it as the transcript. Leave `--allow-shell` off unless the task needs a command.
 3. Read the transcript and the diff, then run `pnpm test` and `pnpm typecheck` yourself. Nothing reaches a real branch until the diff has been reviewed.
-4. If the result is bad, find the cause in the transcript (system prompt, tool description, tool result), fix it in the harness and rerun.
+4. If the result is bad, find the cause in the transcript (system prompt, tool description, tool result), fix it in the harness and rerun. If the harness is not at fault, send what failed back to the same run: `pnpm -s harness --headless --resume <run> "<feedback>"`, with `<run>` from its stop line.
 
 Exceptions: change `src/harness/` directly, never through the harness, and work directly when the owner asks for that. When you switch back to working directly, say why in one line.
 

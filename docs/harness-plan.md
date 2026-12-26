@@ -100,6 +100,14 @@ Steps 1 to 11 are built and covered by `pnpm test` (offline). On 2026-12-24 one 
   - A run whose last step finishes the task is `done`, even if that step reached the limit.
   - If a step reports no cost, a `warning` line says the limit cannot be enforced, and the run stops with reason `error` (exit code 4) instead of spending without a limit. If that step also finished the task, the run is `done`, with the warning. Only `gateway` reports costs, so a direct provider stops after its first step that calls a tool.
 - **The stop line says what the run cost.** `knownCost` is the sum of the reported costs in US dollars, and `stepsWithoutCost` counts the steps that reported none, including one cut short by an abort or an error. When that count is not 0, the run may have cost more than `knownCost`.
+- **`--resume <run> "<feedback>"` carries on an earlier headless run** in its own worktree, with the feedback as the next user message. The operator reviews the diff, runs the tests, and sends back what failed. This is preferred to letting the model run the tests, which would execute code it just wrote with the owner's full access.
+  - `runs.ts` saves every headless run as `~/.operating-cabin/harness-runs/<run>.json`: the full history with the provider's own messages, the model setting and the worktree. The files hold file contents and command output, and this repo is public, so they never go in a repo. Nothing deletes them.
+  - The run id is `run` on the start and stop lines. A resumed run keeps its id and replaces its saved file, so it can be resumed again. Its start line has `resumed: true`.
+  - A run is saved before its first step and again when it ends, so one that ended as done, at a cap, aborted or in error can be resumed. One killed outright keeps only what it started with. If the last save fails, a `warning` line says so and the stop line has no `run`.
+  - It keeps the run's model unless `--model` is given; `HARNESS_MODEL` is not used. `--allow-shell`, `--max-steps` and `--max-cost` are not kept and must be passed again; `--max-cost` and `knownCost` count only the resumed part.
+  - A missing or damaged run is a start-up error (exit code 1). A worktree that no longer exists is a stop line with reason `error` (exit code 4). Neither calls the model.
+  - The harness does not track which files the model has read. The headless system prompt tells it to read a file again after feedback. When tracking is added (issue 11), a resumed run must start with none, because the operator may have changed files in between.
+  - With `openai:`, the history refers to earlier replies by an id that OpenAI holds, so resuming also depends on OpenAI still having them.
 - **`tests/harness-model.test.ts`** checks `model.ts` against the AI SDK's own mock model: one SDK call per step, and the history our loop builds is accepted back.
 
 ## The other implementation (`cabin`, commit `fe4f1c4`)
@@ -127,7 +135,7 @@ On 2026-12-24 a second harness, `cabin`, was pushed to `main` from another sessi
 
 ## Not in this milestone
 
-Saved sessions, persistent token log, prompt caching, loading `CLAUDE.md`/`AGENTS.md`, compaction, skills, Ink UI, the sandbox, the allow-everything policy outside tests, a spend cap (added since: see `--max-cost` under Status), and the factory itself.
+Saved sessions (added since for headless runs: see `--resume` under Status), persistent token log, prompt caching, loading `CLAUDE.md`/`AGENTS.md`, compaction, skills, Ink UI, the sandbox, the allow-everything policy outside tests, a spend cap (added since: see `--max-cost` under Status), and the factory itself.
 
 ## Claude Code as operator
 
@@ -138,7 +146,7 @@ Claude Code cannot replace its own tools with the harness, but it can delegate t
 1. Create a git worktree for the task.
 2. From the main checkout, run `pnpm -s harness --headless --cwd <worktree> --model <provider:model> "<task>"`, with the model set to the one under test.
 3. Read the transcript and the diff. Run `pnpm test` and `pnpm typecheck` from outside the run.
-4. If the result is good, the owner merges it. If not, find the cause in the transcript: usually the system prompt, a tool description or what a tool result said. Fix that in the harness and rerun.
+4. If the result is good, the owner merges it. If not, find the cause in the transcript: usually the system prompt, a tool description or what a tool result said. Fix that in the harness and rerun. If the harness is not at fault and the work only needs correcting, send what failed back to the same run: `pnpm -s harness --headless --resume <run> "<feedback>"`, then repeat from step 3.
 
 **What goes through the harness, and what does not**
 
@@ -170,7 +178,7 @@ Guiding notes for the milestones after this one. Full parity is not the goal; th
 3. **Ask-the-owner tool.** A tool that puts a question to the owner and returns the answer. Interview-style skills depend on it. Headless, it returns "no one is available; decide and note your assumption".
 4. **Prompt caching.** Without it, every step pays full price for the whole history. Providers differ in how it is switched on, so it belongs in `model.ts`. Show cached versus uncached tokens in the usage line.
 5. **Remembered approvals.** "Always allow `pnpm test`" and a list of read-only commands that never ask. Approval fatigue is what makes people stop reading prompts, which defeats the safeguard.
-6. **Saved sessions.** Append each message to a JSONL file as it happens; resume by replaying it. This also gives the factory its run log.
+6. **Saved sessions.** Append each message to a JSONL file as it happens; resume by replaying it. This also gives the factory its run log. Headless runs are already saved whole and can be resumed (`--resume`); interactive ones are not.
 7. **Compaction.** When the history nears the context limit, replace the older part with a model-written summary and keep recent messages as they are. Test that tool calls and their results are never split across the cut.
 8. **Better tools.** A file-name glob tool; refuse an edit when the file changed since it was last read; a replace-all option; run read-only calls from one step in parallel; let a long command run in the background.
 9. **Headless entry point, finished.** Milestone 1 has the minimal one. The cost limit is built (`--max-cost`). Add prompt from stdin and the sandbox. This is the factory's front door; the allow-everything policy is only enabled inside the sandbox.

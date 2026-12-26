@@ -1,9 +1,13 @@
+import { mkdtemp } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { simulateReadableStream } from 'ai'
 import { MockLanguageModelV4 } from 'ai/test'
 import { describe, expect, it } from 'vitest'
 import { z } from 'zod'
 import { runTurn } from '../src/harness/loop'
 import { adaptModel, parseSetting, resolveSetting } from '../src/harness/model'
+import { loadRun, newRunId, saveRun } from '../src/harness/runs'
 import type { HarnessEvent, Message, Tool } from '../src/harness/types'
 
 // The seam between our loop and the AI SDK, checked offline with the SDK's own mock model:
@@ -134,6 +138,29 @@ describe('model adapter over the AI SDK', () => {
     expect(events.filter((e) => e.type === 'tool-result').map((e) => e.status)).toEqual(['error', 'error'])
     const results = prompts[1].filter((m: any) => m.role === 'tool').flatMap((m: any) => m.content)
     expect(results.map((p: any) => p.toolCallId)).toEqual(['c1', 'c2'])
+  })
+
+  it('sends a saved and reloaded history back unchanged, reasoning signatures included', async () => {
+    const signed = { acme: { signature: 'sig' } }
+    const reasoning = [{ type: 'reasoning-start', id: 'r' }, { type: 'reasoning-delta', id: 'r', delta: 'hmm' }, { type: 'reasoning-end', id: 'r', providerMetadata: signed }]
+    const { result } = await turn([
+      [...reasoning, toolCall('c1', 'echo', { say: 'x' }), finish('tool-calls')],
+      [...textChunks('done'), finish('stop')],
+    ])
+    const dir = await mkdtemp(join(tmpdir(), 'harness-runs-'))
+    const id = newRunId()
+    await saveRun(dir, { id, model: 'mock:model', cwd: '/wt', history: result.history })
+    const { history } = await loadRun(dir, id)
+
+    const send = async (messages: Message[]) => {
+      const { model, prompts } = mock([[...textChunks('ok'), finish('stop')]])
+      for await (const _ of model.stream({ system: 's', messages: [...messages, { role: 'user', content: 'more' }], tools: [echo], signal: new AbortController().signal }));
+      return prompts[0]
+    }
+    const sent = await send(history)
+    expect(sent).toEqual(await send(result.history))
+    expect(sent.map((m: any) => m.role)).toEqual(['system', 'user', 'assistant', 'tool', 'assistant', 'user'])
+    expect(sent[2].content[0]).toMatchObject({ type: 'reasoning', text: 'hmm', providerOptions: signed })
   })
 
   it('surfaces a provider error as a stopped turn', async () => {

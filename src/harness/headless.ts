@@ -3,8 +3,9 @@ import { join } from 'node:path'
 import { guardCommand } from './guard'
 import { DEFAULT_MAX_STEPS, runTurn } from './loop'
 import { buildSystemPrompt } from './prompt'
+import { newRunId, saveRun, type SavedRun } from './runs'
 import { createTools, type ShellExec } from './tools'
-import type { ApprovalPolicy, HarnessEvent, Model, Spend, StopReason } from './types'
+import type { ApprovalPolicy, HarnessEvent, Message, Model, Spend, StopReason } from './types'
 
 /** The second caller of the loop: no terminal, no stdin, nobody to ask. */
 
@@ -46,8 +47,14 @@ export async function isLinkedWorktree(dir: string): Promise<boolean> {
 }
 
 export interface HeadlessOptions {
+  /** The task, or the feedback when resuming. */
   prompt: string
+  /** The worktree to work in. When resuming, the saved run's own worktree is used instead. */
   cwd: string
+  /** Where runs are saved. Must be outside any repo; see `RUNS_DIR`. */
+  runsDir: string
+  /** A saved run to continue, from `loadRun`. Its permissions and limits are not saved, so they are whatever is passed here. */
+  resume?: SavedRun
   model: Model
   /** Receives one JSON object per call, already serialised, without the newline. */
   writeLine: (line: string) => void
@@ -60,37 +67,57 @@ export interface HeadlessOptions {
 }
 
 /** What a line says. Every line is written with a `time` in front: when it was written, as an ISO 8601 UTC timestamp. */
-export type HeadlessLine = HarnessEvent | { type: 'start'; model: string; cwd: string; maxSteps: number; maxCost?: number; allowShell: string[] } | ({ type: 'stop'; reason: StopReason; error?: string } & Spend)
+export type HeadlessLine = HarnessEvent | { type: 'start'; run: string; resumed?: true; model: string; cwd: string; maxSteps: number; maxCost?: number; allowShell: string[] } | ({ type: 'stop'; reason: StopReason; error?: string; run?: string } & Spend)
 
-/** Runs one prompt to completion and returns the process exit code. The last line written is always the `stop` line. */
+/**
+ * Runs one prompt to completion and returns the process exit code. The last line written is always the `stop` line.
+ * It carries the run id when the whole run was saved, however the run ended.
+ */
 export async function runHeadless(opts: HeadlessOptions): Promise<number> {
   const emit = (line: HeadlessLine) => opts.writeLine(JSON.stringify({ time: new Date().toISOString(), ...line }))
-  const stop = (reason: StopReason, error?: string, spend: Spend = { knownCost: 0, stepsWithoutCost: 0 }) => {
-    emit({ type: 'stop', reason, ...(error !== undefined && { error }), ...spend })
+  const stop = (reason: StopReason, error?: string, spend: Spend = { knownCost: 0, stepsWithoutCost: 0 }, run?: string) => {
+    emit({ type: 'stop', reason, ...(error !== undefined && { error }), ...(run !== undefined && { run }), ...spend })
     return EXIT_CODES[reason]
   }
   const maxSteps = opts.maxSteps ?? DEFAULT_MAX_STEPS
   const { maxCost } = opts
   const allowShell = opts.allowShell ?? []
+  const { resume, runsDir } = opts
+  const cwd = resume?.cwd ?? opts.cwd
 
   try {
-    if (!opts.prompt.trim()) return stop('error', 'No prompt was given.')
-    if (!(await isLinkedWorktree(opts.cwd))) {
-      return stop('error', `${opts.cwd} is not a linked git worktree (its .git is not a file). Headless runs only write to a worktree made with "git worktree add", never to a main checkout.`)
+    if (!opts.prompt.trim()) return stop('error', resume ? 'No feedback was given to resume with.' : 'No prompt was given.')
+    if (resume && !(await stat(cwd).catch(() => undefined))) {
+      return stop('error', `The worktree of run ${resume.id} no longer exists: ${cwd}. Start a new run instead.`)
     }
-    emit({ type: 'start', model: opts.model.id, cwd: opts.cwd, maxSteps, ...(maxCost !== undefined && { maxCost }), allowShell })
+    if (!(await isLinkedWorktree(cwd))) {
+      return stop('error', `${cwd} is not a linked git worktree (its .git is not a file). Headless runs only write to a worktree made with "git worktree add", never to a main checkout.`)
+    }
+    const run = resume?.id ?? newRunId()
+    const save = (history: Message[]) => saveRun(runsDir, { id: run, model: opts.model.id, cwd, history })
+    const history: Message[] = [...(resume?.history ?? []), { role: 'user', content: opts.prompt }]
+    // Saved before the first step too, so that a folder that cannot be written fails before anything is paid for.
+    await save(history)
+    emit({ type: 'start', run, ...(resume && { resumed: true as const }), model: opts.model.id, cwd, maxSteps, ...(maxCost !== undefined && { maxCost }), allowShell })
     const result = await runTurn({
       model: opts.model,
-      system: buildSystemPrompt({ cwd: opts.cwd, mode: 'headless', allowedShell: allowShell }),
-      tools: await createTools({ cwd: opts.cwd, shell: opts.shell }),
+      system: buildSystemPrompt({ cwd, mode: 'headless', allowedShell: allowShell }),
+      tools: await createTools({ cwd, shell: opts.shell }),
       approve: worktreePolicy(allowShell),
       sink: emit,
       signal: opts.signal,
-      history: [{ role: 'user', content: opts.prompt }],
+      history,
       maxSteps,
       maxCost,
     })
-    return stop(result.stop, result.error, result.spend)
+    try {
+      await save(result.history)
+    } catch (e) {
+      // The work itself is done, so the run keeps its own stop reason.
+      emit({ type: 'warning', message: `This run could not be saved, so resuming it would not include what just happened: ${e instanceof Error ? e.message : String(e)}` })
+      return stop(result.stop, result.error, result.spend)
+    }
+    return stop(result.stop, result.error, result.spend, run)
   } catch (e) {
     return stop('error', e instanceof Error ? e.message : String(e))
   }
