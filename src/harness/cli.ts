@@ -47,6 +47,9 @@ export async function runInteractive(opts: { model: Model; cwd: string; maxSteps
     } else if (event.type === 'tool-result') {
       const firstLines = capOutput(event.output.trimEnd(), 600).split('\n').slice(0, 8).join('\n    ')
       out(`  [${event.name} ${event.status}] ${visible(firstLines)}\n`)
+    } else if (event.type === 'warning') {
+      endLine()
+      out(`[warning] ${visible(event.message)}\n`)
     } else {
       endLine()
       const { inputTokens, outputTokens, model } = event.usage

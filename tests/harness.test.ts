@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
 import { guardCommand, HIDDEN_ENV, isSecretPath, withoutProviderKeys } from '../src/harness/guard'
-import { EXIT_CODES, isLinkedWorktree, runHeadless, worktreePolicy } from '../src/harness/headless'
+import { EXIT_CODES, isLinkedWorktree, parseMaxCost, runHeadless, worktreePolicy } from '../src/harness/headless'
 import { runTurn } from '../src/harness/loop'
 import { describeCall, interactivePolicy, visible } from '../src/harness/permissions'
 import { buildSystemPrompt } from '../src/harness/prompt'
@@ -16,6 +16,8 @@ interface Step {
   text?: string
   calls?: ToolCall[]
   throws?: Error
+  /** What the step says it cost. Left out, it reports no cost. */
+  cost?: number
   /** Emit the text, then hang until the turn is aborted, as a real stream would. */
   hangUntilAbort?: boolean
 }
@@ -41,7 +43,7 @@ function fakeModel(steps: Step[]): Model & { requests: Message[][] } {
         ...(step.text ? [{ type: 'text', text: step.text }] : []),
         ...(step.calls ?? []).map((c) => ({ type: 'tool-call', toolCallId: c.id, toolName: c.name, input: c.input })),
       ]
-      yield { type: 'finish', messages: [{ role: 'assistant', content }], usage: { inputTokens: 10, outputTokens: 5, totalTokens: 15 } }
+      yield { type: 'finish', messages: [{ role: 'assistant', content }], usage: { inputTokens: 10, outputTokens: 5, totalTokens: 15, ...(step.cost !== undefined && { cost: step.cost }) } }
     },
   }
 }
@@ -64,7 +66,7 @@ function expectValid(history: Message[]) {
   })
 }
 
-async function runWith(steps: Step[], over: { tools?: Tool[]; approve?: ApprovalPolicy; maxSteps?: number; controller?: AbortController; onEvent?: (e: HarnessEvent) => void } = {}) {
+async function runWith(steps: Step[], over: { tools?: Tool[]; approve?: ApprovalPolicy; maxSteps?: number; maxCost?: number; controller?: AbortController; onEvent?: (e: HarnessEvent) => void } = {}) {
   const model = fakeModel(steps)
   const events: HarnessEvent[] = []
   const controller = over.controller ?? new AbortController()
@@ -83,6 +85,7 @@ async function runWith(steps: Step[], over: { tools?: Tool[]; approve?: Approval
     signal: controller.signal,
     history: user('hi'),
     maxSteps: over.maxSteps,
+    maxCost: over.maxCost,
   })
   const results = events.filter((e) => e.type === 'tool-result')
   return { ...result, events, results, model }
@@ -141,6 +144,64 @@ describe('loop', () => {
     expect(r.model.requests).toHaveLength(2)
     expect(r.history.at(-1)?.role).toBe('tool')
     expectValid(r.history)
+  })
+
+  describe('cost limit', () => {
+    const spends = (id: string, cost?: number): Step => ({ calls: [call(id, 'echo', { say: id }), call(`${id}2`, 'nope')], cost })
+    const warnings = (events: HarnessEvent[]) => events.flatMap((e) => (e.type === 'warning' ? [e.message] : []))
+
+    it('starts no further step once the limit is reached, and still answers every call', async () => {
+      const r = await runWith([spends('a', 0.2), spends('b', 0.4), spends('c', 0.1)], { maxCost: 0.5 })
+      expect(r).toMatchObject({ stop: 'cost-limit', spend: { knownCost: 0.6, stepsWithoutCost: 0 } })
+      expect(r.model.requests).toHaveLength(2)
+      expect(r.results.map((e) => e.id)).toEqual(['a', 'a2', 'b', 'b2'])
+      expect(warnings(r.events)).toEqual([])
+      expectValid(r.history)
+    })
+
+    it('counts reaching the limit exactly, without floating-point drift', async () => {
+      expect(0.7 + 0.1).toBeLessThan(0.8)
+      const r = await runWith([spends('a', 0.7), spends('b', 0.1), spends('c', 0.1)], { maxCost: 0.8 })
+      expect(r).toMatchObject({ stop: 'cost-limit', spend: { knownCost: 0.8 } })
+      expect(r.model.requests).toHaveLength(2)
+    })
+
+    it('is done, not stopped, when the step that reaches the limit is the last one anyway', async () => {
+      const r = await runWith([{ text: 'finished', cost: 2 }], { maxCost: 1 })
+      expect(r).toMatchObject({ stop: 'done', spend: { knownCost: 2 } })
+    })
+
+    it('says so and stops when a step reports no cost, and never counts it as $0', async () => {
+      const r = await runWith([spends('a', 0.2), spends('b'), spends('c', 0.1)], { maxCost: 5 })
+      const said = 'The cost limit of $5 cannot be enforced: model step 2 reported no cost.'
+      expect(r).toMatchObject({ stop: 'error', error: said, spend: { knownCost: 0.2, stepsWithoutCost: 1 } })
+      expect(warnings(r.events)).toEqual([said])
+      expect(r.model.requests).toHaveLength(2)
+      expectValid(r.history)
+    })
+
+    it('says so even when the step without a cost finishes the task', async () => {
+      const r = await runWith([{ text: 'finished' }], { maxCost: 1 })
+      expect(r).toMatchObject({ stop: 'done', spend: { knownCost: 0, stepsWithoutCost: 1 } })
+      expect(warnings(r.events)).toHaveLength(1)
+    })
+
+    it('accepts a reported cost of 0', async () => {
+      const r = await runWith([spends('a', 0), { text: 'ok', cost: 0 }], { maxCost: 1 })
+      expect(r).toMatchObject({ stop: 'done', spend: { knownCost: 0, stepsWithoutCost: 0 } })
+      expect(warnings(r.events)).toEqual([])
+    })
+
+    it('carries on without costs, and says nothing, when no limit is set', async () => {
+      const r = await runWith([spends('a'), { text: 'ok', cost: 0.3 }])
+      expect(r).toMatchObject({ stop: 'done', spend: { knownCost: 0.3, stepsWithoutCost: 1 } })
+      expect(warnings(r.events)).toEqual([])
+    })
+
+    it('counts a step that failed part-way as one without a known cost', async () => {
+      const r = await runWith([spends('a', 0.2), { throws: new Error('overloaded') }])
+      expect(r).toMatchObject({ stop: 'error', spend: { knownCost: 0.2, stepsWithoutCost: 1 } })
+    })
   })
 
   it('drops the partial assistant message when aborted mid-step', async () => {
@@ -474,7 +535,7 @@ describe('headless', () => {
     await writeFile(join(root, '.git'), 'gitdir: C:/somewhere/.git/worktrees/x\n')
     return root
   }
-  async function headless(steps: Step[], over: { cwd?: string; maxSteps?: number; allowShell?: string[]; controller?: AbortController; prompt?: string } = {}) {
+  async function headless(steps: Step[], over: { cwd?: string; maxSteps?: number; maxCost?: number; allowShell?: string[]; controller?: AbortController; prompt?: string } = {}) {
     const lines: string[] = []
     const shellRan: string[] = []
     const controller = over.controller ?? new AbortController()
@@ -485,6 +546,7 @@ describe('headless', () => {
       writeLine: (l) => lines.push(l),
       signal: controller.signal,
       maxSteps: over.maxSteps,
+      maxCost: over.maxCost,
       allowShell: over.allowShell,
       shell: async (command) => (shellRan.push(command), { exitCode: 0, output: 'ran', timedOut: false }),
     })
@@ -555,7 +617,7 @@ describe('headless', () => {
     expect(r.events[0]).toMatchObject({ type: 'start', model: 'fake:model', cwd, allowShell: [] })
     expect(r.events[4]).toMatchObject({ id: 'a', status: 'ok' })
     expect(r.events[6]).toMatchObject({ id: 'b', status: 'refused' })
-    expect(r.events.at(-1)).toEqual({ type: 'stop', reason: 'done' })
+    expect(r.events.at(-1)).toEqual({ type: 'stop', reason: 'done', knownCost: 0, stepsWithoutCost: 2 })
     expect(r.shellRan).toEqual([])
   })
 
@@ -571,19 +633,28 @@ describe('headless', () => {
   it('uses a distinct exit code for each stop reason', async () => {
     const again: Step = { calls: [call('a', 'read', { path: 'src/a.ts' })] }
     const cap = await headless([again, again, again], { maxSteps: 2 })
-    expect([cap.code, cap.events.at(-1)]).toEqual([EXIT_CODES['turn-cap'], { type: 'stop', reason: 'turn-cap' }])
+    expect([cap.code, cap.events.at(-1)]).toEqual([EXIT_CODES['turn-cap'], { type: 'stop', reason: 'turn-cap', knownCost: 0, stepsWithoutCost: 2 }])
 
     const failed = await headless([{ throws: new Error('no credit') }])
-    expect([failed.code, failed.events.at(-1)]).toEqual([EXIT_CODES.error, { type: 'stop', reason: 'error', error: 'no credit' }])
+    expect([failed.code, failed.events.at(-1)]).toEqual([EXIT_CODES.error, { type: 'stop', reason: 'error', error: 'no credit', knownCost: 0, stepsWithoutCost: 1 }])
 
     const controller = new AbortController()
     controller.abort()
     const aborted = await headless([{ text: 'x' }], { controller })
-    expect([aborted.code, aborted.events.at(-1)]).toEqual([EXIT_CODES.aborted, { type: 'stop', reason: 'aborted' }])
+    expect([aborted.code, aborted.events.at(-1)]).toEqual([EXIT_CODES.aborted, { type: 'stop', reason: 'aborted', knownCost: 0, stepsWithoutCost: 0 }])
+
+    const spent = await headless([{ ...again, cost: 0.3 }, { ...again, cost: 0.3 }, again], { maxCost: 0.5 })
+    expect(spent.events[0]).toMatchObject({ type: 'start', maxCost: 0.5 })
+    expect([spent.code, spent.events.at(-1)]).toEqual([EXIT_CODES['cost-limit'], { type: 'stop', reason: 'cost-limit', knownCost: 0.6, stepsWithoutCost: 0 }])
 
     const empty = await headless([], { prompt: '  ' })
     expect(empty.code).toBe(EXIT_CODES.error)
-    expect(new Set(Object.values(EXIT_CODES)).size).toBe(4)
+    expect(new Set(Object.values(EXIT_CODES)).size).toBe(5)
+  })
+
+  it('takes only a positive number as a cost limit', () => {
+    expect(parseMaxCost('0.5')).toBe(0.5)
+    for (const bad of ['0', '-1', '', ' ', 'abc', '$5', '1,5', 'NaN', 'Infinity']) expect(() => parseMaxCost(bad)).toThrow(/positive number/)
   })
 })
 
