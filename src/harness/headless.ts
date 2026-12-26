@@ -50,11 +50,12 @@ export interface HeadlessOptions {
   shell?: ShellExec
 }
 
+/** What a line says. Every line is written with a `time` in front: when it was written, as an ISO 8601 UTC timestamp. */
 export type HeadlessLine = HarnessEvent | { type: 'start'; model: string; cwd: string; maxSteps: number; allowShell: string[] } | { type: 'stop'; reason: StopReason; error?: string }
 
 /** Runs one prompt to completion and returns the process exit code. The last line written is always the `stop` line. */
 export async function runHeadless(opts: HeadlessOptions): Promise<number> {
-  const emit = (line: HeadlessLine) => opts.writeLine(JSON.stringify(line))
+  const emit = (line: HeadlessLine) => opts.writeLine(JSON.stringify({ time: new Date().toISOString(), ...line }))
   const stop = (reason: StopReason, error?: string) => {
     emit(error === undefined ? { type: 'stop', reason } : { type: 'stop', reason, error })
     return EXIT_CODES[reason]

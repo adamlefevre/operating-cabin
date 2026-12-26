@@ -72,7 +72,7 @@ Headless, started by Claude Code in a git worktree, the harness:
 9. **`cli.ts`.** The interactive front end: read a prompt, call the loop with the interactive policy and a sink that prints text, tool calls and usage as they stream, keep the history in memory. All terminal code lives here and in `permissions.ts`.
 10. **`headless.ts`.** The second caller, reached with `pnpm harness --headless "<prompt>"`.
     - Prompt from the argument. Never reads stdin.
-    - Sink writes one JSON object per line to stdout: text, tool calls, results, refusals, usage, and a final line with the stop reason. Nothing else goes to stdout.
+    - Sink writes one timestamped JSON object per line to stdout: text, tool calls, results, refusals, usage, and a final line with the stop reason. Nothing else goes to stdout.
     - Exit code: 0 for done, a distinct non-zero code each for turn cap, aborted and error.
     - A step cap, with a default and a flag to change it.
     - Uses the worktree policy. `--allow-shell "<command>"` (repeatable) adds exact commands to the allowlist; without it, every shell command is refused.
@@ -93,6 +93,8 @@ Steps 1 to 11 are built and covered by `pnpm test` (offline). On 2026-12-24 one 
 - **A refusal or tool error goes back as an `error-text` tool result**, starting with "Refused:" for a refusal, not as the SDK's `execution-denied` type, which not every provider handles.
 - **`guard.ts`** holds rules that apply under both policies: the file tools refuse private keys and credential files as well as `.env*` (templates such as `.env.example` are allowed); shell commands that name a secret file, force-push, push to `main` or `master`, or use `--no-verify` are refused without asking, even when allowlisted; and shell commands do not inherit the provider keys.
 - **Each step's usage says what served it.** As well as tokens, the usage event carries `model`, `provider`, `generationId` and `cost` (US dollars) from the AI Gateway's response metadata; fields the provider does not report are left out. Direct providers give only `model`, which the SDK sets to the requested model if the response names none. Headless writes all of them on the usage line; the interactive line shows the model. If the gateway marks no attempt as successful, `model` falls back to its routing name, which can be the router itself.
+- **Each step's usage also says where its tokens went.** `reasoningTokens` (part of `outputTokens`), `cachedInputTokens` (part of `inputTokens`) and `finishReason`. Only the amount of reasoning is recorded, never its text. A count the provider did not report is left out: some AI SDK provider packages turn a missing count into 0, so `model.ts` keeps a zero only when the provider's own usage object has that count.
+- **Every headless line starts with `time`**, an ISO 8601 UTC timestamp of when it was written, including the start and stop lines. A model step runs from the line before it (the start line, or the last tool result) to its usage line, so the gap between those two times is how long the model took, hidden reasoning included. The loop's events carry no time; `headless.ts` adds it.
 - **`tests/harness-model.test.ts`** checks `model.ts` against the AI SDK's own mock model: one SDK call per step, and the history our loop builds is accepted back.
 
 ## The other implementation (`cabin`, commit `fe4f1c4`)

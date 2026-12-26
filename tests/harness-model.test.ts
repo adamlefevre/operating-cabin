@@ -40,7 +40,7 @@ describe('model adapter over the AI SDK', () => {
   it('streams text and reports usage', async () => {
     const { result, events, prompts } = await turn([[...textChunks('hello'), finish('stop')]])
     expect(result.stop).toBe('done')
-    expect(events).toEqual([{ type: 'text', text: 'hello' }, { type: 'usage', usage: { inputTokens: 7, outputTokens: 3, totalTokens: 10, model: 'mock-model-id' } }])
+    expect(events).toEqual([{ type: 'text', text: 'hello' }, { type: 'usage', usage: { inputTokens: 7, outputTokens: 3, totalTokens: 10, finishReason: 'stop', model: 'mock-model-id' } }])
     expect(prompts).toHaveLength(1)
     expect(prompts[0][0]).toMatchObject({ role: 'system', content: 'be brief' })
   })
@@ -59,7 +59,47 @@ describe('model adapter over the AI SDK', () => {
     const { events } = await turn([[...textChunks('hello'), { ...finish('stop'), providerMetadata: { gateway } }]])
     expect(events.at(-1)).toEqual({
       type: 'usage',
-      usage: { inputTokens: 7, outputTokens: 3, totalTokens: 10, model: 'acme/large', provider: 'acme', generationId: 'gen_1', cost: 0.0042 },
+      usage: { inputTokens: 7, outputTokens: 3, totalTokens: 10, finishReason: 'stop', model: 'acme/large', provider: 'acme', generationId: 'gen_1', cost: 0.0042 },
+    })
+  })
+
+  describe('explains where a step went', () => {
+    /** One step's usage event, given what a provider package hands the SDK. */
+    async function usageOf(cacheRead: number | undefined, reasoning: number | undefined, raw?: any, finishReason: any = { unified: 'stop', raw: 'end_turn' }) {
+      const usage = { inputTokens: { total: 7, noCache: 7, cacheRead, cacheWrite: undefined }, outputTokens: { total: 3, text: undefined, reasoning }, raw }
+      const { events } = await turn([[...textChunks('hello'), { ...finish('stop'), finishReason, usage }]])
+      const last = events.at(-1)
+      return last?.type === 'usage' ? last.usage : undefined
+    }
+
+    it('records cached input, reasoning and the finish reason', async () => {
+      expect(await usageOf(4, 2)).toMatchObject({ cachedInputTokens: 4, reasoningTokens: 2, finishReason: 'stop' })
+    })
+
+    it('leaves out what the provider did not report, including zeros the SDK filled in', async () => {
+      const none = await usageOf(undefined, undefined)
+      const filled = await usageOf(0, 0, { prompt_tokens: 7, completion_tokens: 3, prompt_tokens_details: null })
+      for (const usage of [none, filled]) {
+        expect(usage).not.toHaveProperty('cachedInputTokens')
+        expect(usage).not.toHaveProperty('reasoningTokens')
+      }
+    })
+
+    it('keeps a zero the provider did report', async () => {
+      const raw = { prompt_tokens_details: { cached_tokens: 0 }, completion_tokens_details: { reasoning_tokens: 0 } }
+      expect(await usageOf(0, 0, raw)).toMatchObject({ cachedInputTokens: 0, reasoningTokens: 0 })
+    })
+
+    it('leaves out a finish reason nobody gave, and keeps an unusual one', async () => {
+      expect(await usageOf(1, 1, undefined, { unified: 'other', raw: undefined })).not.toHaveProperty('finishReason')
+      expect(await usageOf(1, 1, undefined, { unified: 'other', raw: 'pause' })).toMatchObject({ finishReason: 'other' })
+    })
+
+    it('never puts reasoning text in an event', async () => {
+      const reasoning = [{ type: 'reasoning-start', id: 'r' }, { type: 'reasoning-delta', id: 'r', delta: 'SECRET THOUGHT' }, { type: 'reasoning-end', id: 'r' }]
+      const { events } = await turn([[...reasoning, ...textChunks('hello'), finish('stop')]])
+      expect(events.map((e) => e.type)).toEqual(['text', 'usage'])
+      expect(JSON.stringify(events)).not.toContain('SECRET THOUGHT')
     })
   })
 

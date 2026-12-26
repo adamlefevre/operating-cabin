@@ -28,6 +28,12 @@ export interface Usage {
   inputTokens?: number
   outputTokens?: number
   totalTokens?: number
+  /** Input tokens read from the provider's prompt cache. Already counted in `inputTokens`. */
+  cachedInputTokens?: number
+  /** Output tokens spent on reasoning the transcript does not show. Already counted in `outputTokens`. Only the amount is kept, never the text. */
+  reasoningTokens?: number
+  /** Why the model ended this step, for example `stop`, `tool-calls` or `length`. */
+  finishReason?: string
   /** The model that served this step, as the provider reports it. With a router such as `gateway:vercel/auto` it differs from the setting and can change from step to step. */
   model?: string
   /** The upstream provider that served this step, when a gateway reports one. */

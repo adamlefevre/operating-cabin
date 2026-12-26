@@ -1,6 +1,6 @@
 import { anthropic } from '@ai-sdk/anthropic'
 import { openai } from '@ai-sdk/openai'
-import { gateway, streamText, tool, type LanguageModel, type ModelMessage } from 'ai'
+import { gateway, streamText, tool, type LanguageModel, type LanguageModelUsage, type ModelMessage } from 'ai'
 import type { Message, Model, ModelEvent, Usage } from './types'
 
 /**
@@ -72,6 +72,29 @@ function served(responseModel: string | undefined, gatewayMeta: unknown): Partia
   }
 }
 
+/** Whether a provider's own usage object has a number under a matching name, at any depth. */
+function hasCount(raw: unknown, name: RegExp): boolean {
+  if (typeof raw !== 'object' || raw === null) return false
+  return Object.entries(raw).some(([key, value]) => (typeof value === 'number' ? name.test(key) : hasCount(value, name)))
+}
+
+/**
+ * Where a step's tokens went and why it ended, leaving out what the provider did not report.
+ * The SDK's provider packages turn some missing counts into 0, so a zero is kept only when
+ * the provider's own usage object has that count. The SDK likewise says `other` when it was
+ * given no finish reason, so that is kept only with the provider's own wording behind it.
+ */
+function explained(part: { usage: LanguageModelUsage; finishReason: string; rawFinishReason?: string }): Partial<Usage> {
+  const { inputTokenDetails, outputTokenDetails, raw } = part.usage
+  const cached = inputTokenDetails.cacheReadTokens
+  const reasoning = outputTokenDetails.reasoningTokens
+  return {
+    ...((cached || (cached === 0 && hasCount(raw, /cached|cache_?read|cache_?hit/i))) && { cachedInputTokens: cached }),
+    ...((reasoning || (reasoning === 0 && hasCount(raw, /reasoning|thinking|thoughts/i))) && { reasoningTokens: reasoning }),
+    ...((part.finishReason !== 'other' || part.rawFinishReason) && { finishReason: part.finishReason }),
+  }
+}
+
 export function createModel(setting: string): Model {
   return adaptModel(setting, languageModel(setting))
 }
@@ -99,6 +122,7 @@ export function adaptModel(id: string, model: LanguageModel): Model {
             inputTokens: part.usage.inputTokens,
             outputTokens: part.usage.outputTokens,
             totalTokens: part.usage.totalTokens,
+            ...explained(part),
             ...served(part.response.modelId, part.providerMetadata?.gateway),
           }
         } else if (part.type === 'error') throw part.error

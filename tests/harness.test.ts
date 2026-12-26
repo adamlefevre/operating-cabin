@@ -1,7 +1,7 @@
 import { mkdir, mkdtemp, readFile, realpath, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { guardCommand, HIDDEN_ENV, isSecretPath, withoutProviderKeys } from '../src/harness/guard'
 import { EXIT_CODES, isLinkedWorktree, runHeadless, worktreePolicy } from '../src/harness/headless'
 import { runTurn } from '../src/harness/loop'
@@ -488,8 +488,38 @@ describe('headless', () => {
       allowShell: over.allowShell,
       shell: async (command) => (shellRan.push(command), { exitCode: 0, output: 'ran', timedOut: false }),
     })
-    return { code, lines, events: lines.map((l) => JSON.parse(l)), shellRan }
+    return { code, lines, events: lines.map((l) => untimed(JSON.parse(l))), shellRan }
   }
+
+  /** Checks the timestamp every line must carry, then drops it so tests can compare the rest exactly. */
+  function untimed({ time, ...event }: any) {
+    expect(new Date(time).toISOString()).toBe(time)
+    return event
+  }
+
+  it('puts the time on every line, so the gap before a line is how long it took', async () => {
+    vi.useFakeTimers({ toFake: ['Date'], now: new Date('2026-01-01T00:00:00.000Z') })
+    try {
+      const lines: any[] = []
+      const inner = fakeModel([{ text: 'hello' }])
+      const slow: Model = {
+        id: inner.id,
+        async *stream(request) {
+          vi.setSystemTime(new Date('2026-01-01T00:01:30.000Z'))
+          yield* inner.stream(request)
+        },
+      }
+      await runHeadless({ prompt: 'hi', cwd: await worktree(), model: slow, writeLine: (l) => lines.push(JSON.parse(l)), signal: new AbortController().signal })
+      expect(lines.map((l) => [l.type, l.time])).toEqual([
+        ['start', '2026-01-01T00:00:00.000Z'],
+        ['text', '2026-01-01T00:01:30.000Z'],
+        ['usage', '2026-01-01T00:01:30.000Z'],
+        ['stop', '2026-01-01T00:01:30.000Z'],
+      ])
+    } finally {
+      vi.useRealTimers()
+    }
+  })
 
   it('tells a linked worktree from a main checkout', async () => {
     const { root } = await sandboxDir()
