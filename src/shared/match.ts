@@ -16,6 +16,11 @@ export function totalUsd(sessions: SessionCost[]): number {
   return sessions.reduce((sum, s) => sum + s.usd, 0)
 }
 
+/** The window title. Time trackers record it, so it names the focused repo. */
+export function windowTitle(focus: string | null): string {
+  return focus ? `${focus} - Operating Cabin` : 'Operating Cabin'
+}
+
 /** Validates a repo entry before saving. Returns an error message, or null when valid. */
 export function validateRepo(repo: RepoConfig): string | null {
   const slug = repo.slug.trim()
