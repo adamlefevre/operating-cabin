@@ -88,13 +88,18 @@ Steps 1 to 11 are built and covered by `pnpm test` (offline). On 2026-12-24 one 
 - **`main.ts` is the entry point.** It parses arguments and calls `cli.ts` or `headless.ts`. Our own contracts (model, tool, policy, sink) are in `types.ts`.
 - **`--cwd <dir>`.** A fresh worktree has no `node_modules`, so a headless run is started from the main checkout and pointed at the worktree: `pnpm -s harness --headless --cwd <worktree> --model <provider:model> "<task>"`. The worktree check applies to that directory. pnpm's own banner goes to stderr, so stdout is JSON lines only.
 - **No default model.** See "Open decisions".
-- **Exit codes.** 0 done, 2 step cap, 3 aborted, 4 error; 1 is a usage or start-up error, with the message on stderr.
+- **Exit codes.** 0 done, 2 step cap, 3 aborted, 4 error, 5 cost limit reached; 1 is a usage or start-up error, with the message on stderr.
 - **`.git` is refused by the file tools**, as well as `.env*`, so a run cannot rewrite a worktree's `.git` file or hooks.
 - **A refusal or tool error goes back as an `error-text` tool result**, starting with "Refused:" for a refusal, not as the SDK's `execution-denied` type, which not every provider handles.
 - **`guard.ts`** holds rules that apply under both policies: the file tools refuse private keys and credential files as well as `.env*` (templates such as `.env.example` are allowed); shell commands that name a secret file, force-push, push to `main` or `master`, or use `--no-verify` are refused without asking, even when allowlisted; and shell commands do not inherit the provider keys.
 - **Each step's usage says what served it.** As well as tokens, the usage event carries `model`, `provider`, `generationId` and `cost` (US dollars) from the AI Gateway's response metadata; fields the provider does not report are left out. Direct providers give only `model`, which the SDK sets to the requested model if the response names none. Headless writes all of them on the usage line; the interactive line shows the model. If the gateway marks no attempt as successful, `model` falls back to its routing name, which can be the router itself.
 - **Each step's usage also says where its tokens went.** `reasoningTokens` (part of `outputTokens`), `cachedInputTokens` (part of `inputTokens`) and `finishReason`. Only the amount of reasoning is recorded, never its text. A count the provider did not report is left out: some AI SDK provider packages turn a missing count into 0, so `model.ts` keeps a zero only when the provider's own usage object has that count.
 - **Every headless line starts with `time`**, an ISO 8601 UTC timestamp of when it was written, including the start and stop lines. A model step runs from the line before it (the start line, or the last tool result) to its usage line, so the gap between those two times is how long the model took, hidden reasoning included. The loop's events carry no time; `headless.ts` adds it.
+- **`--max-cost <dollars>` stops a headless run at a cost limit** (stop reason `cost-limit`, exit code 5).
+  - The loop adds up the `cost` each step reports and starts no further step once the total reaches the limit. A step's cost is only known after it finishes, so the last step can go over. The tool calls of that last step still run, as they do at the step cap, so every call has its real result.
+  - A run whose last step finishes the task is `done`, even if that step reached the limit.
+  - If a step reports no cost, a `warning` line says the limit cannot be enforced, and the run stops with reason `error` (exit code 4) instead of spending without a limit. If that step also finished the task, the run is `done`, with the warning. Only `gateway` reports costs, so a direct provider stops after its first step that calls a tool.
+- **The stop line says what the run cost.** `knownCost` is the sum of the reported costs in US dollars, and `stepsWithoutCost` counts the steps that reported none, including one cut short by an abort or an error. When that count is not 0, the run may have cost more than `knownCost`.
 - **`tests/harness-model.test.ts`** checks `model.ts` against the AI SDK's own mock model: one SDK call per step, and the history our loop builds is accepted back.
 
 ## The other implementation (`cabin`, commit `fe4f1c4`)
@@ -122,7 +127,7 @@ On 2026-12-24 a second harness, `cabin`, was pushed to `main` from another sessi
 
 ## Not in this milestone
 
-Saved sessions, persistent token log, prompt caching, loading `CLAUDE.md`/`AGENTS.md`, compaction, skills, Ink UI, the sandbox, the allow-everything policy outside tests, a spend cap, and the factory itself.
+Saved sessions, persistent token log, prompt caching, loading `CLAUDE.md`/`AGENTS.md`, compaction, skills, Ink UI, the sandbox, the allow-everything policy outside tests, a spend cap (added since: see `--max-cost` under Status), and the factory itself.
 
 ## Claude Code as operator
 
@@ -168,7 +173,7 @@ Guiding notes for the milestones after this one. Full parity is not the goal; th
 6. **Saved sessions.** Append each message to a JSONL file as it happens; resume by replaying it. This also gives the factory its run log.
 7. **Compaction.** When the history nears the context limit, replace the older part with a model-written summary and keep recent messages as they are. Test that tool calls and their results are never split across the cut.
 8. **Better tools.** A file-name glob tool; refuse an edit when the file changed since it was last read; a replace-all option; run read-only calls from one step in parallel; let a long command run in the background.
-9. **Headless entry point, finished.** Milestone 1 has the minimal one. Add prompt from stdin, a hard cap on spend, and the sandbox. This is the factory's front door; the allow-everything policy is only enabled inside the sandbox.
+9. **Headless entry point, finished.** Milestone 1 has the minimal one. The cost limit is built (`--max-cost`). Add prompt from stdin and the sandbox. This is the factory's front door; the allow-everything policy is only enabled inside the sandbox.
 10. **Subagents.** The same loop with a fresh history and a narrower tool set, returning only a summary. Mainly for wide searches that would otherwise flood the context.
 11. **Todo list and plan mode.** A todo tool keeps long tasks on track; plan mode is a policy that refuses edits and commands.
 12. **Later:** MCP servers, hooks, the Ink UI. Useful, but none of them is why the tool would feel worse than Claude Code.

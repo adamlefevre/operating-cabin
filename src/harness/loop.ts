@@ -1,5 +1,5 @@
 import type {
-  ApprovalPolicy, Message, Model, ResultStatus, Sink, StopReason, Tool, ToolCall, ToolResultPart, Usage,
+  ApprovalPolicy, Message, Model, ResultStatus, Sink, Spend, StopReason, Tool, ToolCall, ToolResultPart, Usage,
 } from './types'
 
 export const DEFAULT_MAX_STEPS = 25
@@ -14,14 +14,24 @@ export interface TurnOptions {
   /** The conversation so far, ending with the new user message. Not mutated. */
   history: Message[]
   maxSteps?: number
+  /**
+   * US dollars. No further model step starts once the reported costs reach it. A step's cost is only
+   * known when it ends, so the last step can go over. A step that reports no cost also ends the turn,
+   * as an error, because the limit can no longer be enforced.
+   */
+  maxCost?: number
 }
 
 export interface TurnResult {
   /** Always valid to send back to a model: every tool call in it has exactly one result. */
   history: Message[]
   stop: StopReason
+  spend: Spend
   error?: string
 }
+
+/** Adds dollars without floating-point drift, so that 0.7 + 0.1 reaches a limit of 0.8. */
+const addCost = (a: number, b: number) => Number((a + b).toFixed(12))
 
 const message = (e: unknown) => (e instanceof Error ? e.message : String(e))
 
@@ -30,12 +40,14 @@ const message = (e: unknown) => (e instanceof Error ? e.message : String(e))
  * and repeat until a step asks for no tools. Knows nothing about terminals or humans.
  */
 export async function runTurn(opts: TurnOptions): Promise<TurnResult> {
-  const { model, system, tools, approve, sink, signal } = opts
+  const { model, system, tools, approve, sink, signal, maxCost } = opts
   const maxSteps = opts.maxSteps ?? DEFAULT_MAX_STEPS
   const history = [...opts.history]
+  const spend: Spend = { knownCost: 0, stepsWithoutCost: 0 }
+  const end = (stop: StopReason, error?: string): TurnResult => ({ history, stop, spend, ...(error !== undefined && { error }) })
 
   for (let step = 0; step < maxSteps; step++) {
-    if (signal.aborted) return { history, stop: 'aborted' }
+    if (signal.aborted) return end('aborted')
 
     // 1. One model step. Nothing is appended until the step finishes, so an abort or an
     //    error part-way through leaves no partial assistant message behind.
@@ -48,15 +60,24 @@ export async function runTurn(opts: TurnOptions): Promise<TurnResult> {
         else finished = event
       }
     } catch (e) {
-      if (signal.aborted) return { history, stop: 'aborted' }
-      return { history, stop: 'error', error: message(e) }
+      if (signal.aborted) return end('aborted')
+      return end('error', message(e))
+    } finally {
+      // Counted however the step ended: one that was cut short may still be billed.
+      const cost = finished?.usage.cost
+      if (cost === undefined) spend.stepsWithoutCost++
+      else spend.knownCost = addCost(spend.knownCost, cost)
     }
-    if (signal.aborted) return { history, stop: 'aborted' }
-    if (!finished) return { history, stop: 'error', error: 'The model stream ended without finishing the step.' }
+    if (signal.aborted) return end('aborted')
+    if (!finished) return end('error', 'The model stream ended without finishing the step.')
 
     history.push(...finished.messages)
     sink({ type: 'usage', usage: finished.usage })
-    if (calls.length === 0) return { history, stop: 'done' }
+    const unenforceable = maxCost !== undefined && finished.usage.cost === undefined
+      ? `The cost limit of $${maxCost} cannot be enforced: model step ${step + 1} reported no cost.`
+      : undefined
+    if (unenforceable) sink({ type: 'warning', message: unenforceable })
+    if (calls.length === 0) return end('done')
 
     // 2. Run every call the step asked for. Each one gets exactly one result, whatever happens.
     const results: ToolResultPart[] = []
@@ -72,9 +93,14 @@ export async function runTurn(opts: TurnOptions): Promise<TurnResult> {
       })
     }
     history.push({ role: 'tool', content: results })
-    if (signal.aborted) return { history, stop: 'aborted' }
+    if (signal.aborted) return end('aborted')
+
+    // 3. The cost limit. Checked after the tools have run: they are part of the step that was just
+    //    paid for, and running them gives every call its real result.
+    if (unenforceable) return end('error', unenforceable)
+    if (maxCost !== undefined && spend.knownCost >= maxCost) return end('cost-limit')
   }
-  return { history, stop: 'turn-cap' }
+  return end('turn-cap')
 }
 
 async function runCall(

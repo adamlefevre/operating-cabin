@@ -95,8 +95,18 @@ export type HarnessEvent =
   | { type: 'tool-call'; id: string; name: string; input: unknown }
   | { type: 'tool-result'; id: string; name: string; status: ResultStatus; output: string }
   | { type: 'usage'; usage: Usage }
+  /** Something the caller asked for cannot be done, for example a cost limit when the provider reports no cost. */
+  | { type: 'warning'; message: string }
 
 /** Where the loop reports what happens. The terminal prints these; the headless caller writes JSON lines. */
 export type Sink = (event: HarnessEvent) => void
 
-export type StopReason = 'done' | 'turn-cap' | 'aborted' | 'error'
+export type StopReason = 'done' | 'turn-cap' | 'cost-limit' | 'aborted' | 'error'
+
+/** What a turn cost, as far as anyone reported it. The real total is higher when `stepsWithoutCost` is not 0. */
+export interface Spend {
+  /** The sum of the costs the steps reported, in US dollars. */
+  knownCost: number
+  /** Model steps that were started but reported no cost, including ones cut short by an abort or an error. */
+  stepsWithoutCost: number
+}
