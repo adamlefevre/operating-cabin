@@ -34,7 +34,7 @@ Headless, started by Claude Code in a git worktree, the harness:
 
 ## Open decisions (owner)
 
-- **Repurpose or add alongside.** This plan adds `src/harness/` next to the Electron cockpit and leaves the cockpit untouched. If the cockpit is to be removed, do that as a separate change, and update `CLAUDE.md`, `README.md` and the package name with it.
+- **Repurpose or add alongside (decided 2026-12-25: the cockpit stays for now).** This plan adds `src/harness/` next to the Electron cockpit and leaves the cockpit untouched. If the cockpit is to be removed, do that as a separate change, and update `CLAUDE.md`, `README.md` and the package name with it.
 - **Second provider.** Anthropic and OpenAI are assumed.
 - **Open-model endpoint: Vercel AI Gateway (decided; replaced OpenRouter because the owner has Vercel credits).** Reached through `gateway` from the `ai` package, which reads `AI_GATEWAY_API_KEY` itself. Use an API key, not the OIDC token from `vercel env pull`, which lives in a `.env` file.
 - **Starting model.** Not chosen yet, so the harness has no built-in default: pass `--model provider:model` or set `HARNESS_MODEL` (for example `gateway:<vendor>/<model>`). Add a default to `model.ts` once one is chosen.

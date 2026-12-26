@@ -16,25 +16,18 @@ It is built and tested offline. Still to do before it is done:
 - [ ] Run it live on a second provider
 - [ ] See it refuse a shell command in a live run
 
-**Question:** Is milestone 1 still the current epic? The open harness issues (#5 to #12) mostly go beyond it.
-
 ## Current sprint
 
-**Dates:** **Question:** When does the sprint start and end?
+**Dates:** week of 2026-12-21 to 2026-12-31
 
-- [ ] Show the focused repo in the window title (in progress, no issue)
-
-**Question:** Which other tasks belong in this sprint? #5, #6 and #12 are the open issues that nothing blocks.
+- [ ] Show the focused repo in the window title ([PR 16](https://github.com/adamlefevre/operating-cabin/pull/16) open)
+- [ ] [#5](https://github.com/adamlefevre/operating-cabin/issues/5) Make the harness transcript explain each step
+- [ ] [#6](https://github.com/adamlefevre/operating-cabin/issues/6) Stop a harness run at a cost limit
+- [ ] [#12](https://github.com/adamlefevre/operating-cabin/issues/12) Resume a harness run with feedback
 
 ## Next
 
 Grouped by what blocks what on GitHub, not by priority.
-
-Ready to start:
-
-- [ ] [#5](https://github.com/adamlefevre/operating-cabin/issues/5) Make the harness transcript explain each step
-- [ ] [#6](https://github.com/adamlefevre/operating-cabin/issues/6) Stop a harness run at a cost limit
-- [ ] [#12](https://github.com/adamlefevre/operating-cabin/issues/12) Resume a harness run with feedback
 
 After #5 and #6:
 
@@ -51,8 +44,6 @@ No issue yet:
 
 - Later harness work: "Toward parity with Claude Code" in [docs/harness-plan.md](docs/harness-plan.md)
 - Cockpit: a backlog and roadmap view, and starting sessions on macOS and Linux (from `CLAUDE.md`)
-
-**Question:** Does the Electron cockpit stay? The harness plan leaves this open.
 
 ## Done
 
