@@ -1,5 +1,7 @@
 # Plan: model-agnostic terminal harness, milestone 1
 
+**Order of work:** `roadmap.md` tracks the current epic, sprint and what is next. This file holds the design.
+
 **Repo:** `operating-cabin` (pnpm, TypeScript, Windows). Read `CLAUDE.md` first. Base new work on `scaffold`.
 
 **Why:** the owner wants a model-agnostic coding harness and wants to learn how one works, so we write the agent loop ourselves. No Claude Agent SDK, and no agent helpers from any library.
