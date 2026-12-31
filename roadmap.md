@@ -14,13 +14,19 @@ It is built and tested offline. Still to do before it is done:
 
 - [ ] Walk the interactive "Done when" list in a terminal
 - [x] Run it live on a second provider
-- [ ] See it refuse a shell command in a live run
+- [x] See it refuse a shell command in a live run
 
 ## Current sprint
 
 **Dates:** week of 2026-12-21 to 2026-12-31
 
 All tasks in this sprint are done.
+
+## Next epic: sandbox
+
+**Goal:** a headless run's shell commands run in a container with no network, no credentials and only the worktree mounted. Starts when milestone 1 is done, and comes before the tasks under "Next".
+
+- [ ] [#24](https://github.com/adamlefevre/operating-cabin/issues/24) Run the harness's shell commands in a container
 
 ## Next
 

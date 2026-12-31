@@ -81,7 +81,7 @@ Headless, started by Claude Code in a git worktree, the harness:
 
 ## Status
 
-Steps 1 to 11 are built and covered by `pnpm test` (offline). On 2026-12-24 one headless run in a worktree succeeded on `gateway:vercel/auto`, started by Claude Code with the diff reviewed, and the "use the harness" instruction was added to `CLAUDE.md`. On 2026-12-30 a second provider passed the same kind of run: `openai-compatible:nvidia/Qwen3.6-35B-A3B-NVFP4` on a self-hosted vLLM server read a file, edited it and read it back. Not yet done: the interactive walk of the "Done when" list, and a live shell refusal (the model in the first run never tried a command, and the second was not asked to). What differs from the steps above:
+Steps 1 to 11 are built and covered by `pnpm test` (offline). On 2026-12-24 one headless run in a worktree succeeded on `gateway:vercel/auto`, started by Claude Code with the diff reviewed, and the "use the harness" instruction was added to `CLAUDE.md`. On 2026-12-30 a second provider passed the same kind of run: `openai-compatible:nvidia/Qwen3.6-35B-A3B-NVFP4` on a self-hosted vLLM server read a file, edited it and read it back. The same day, on that model, a headless run with no allowlist refused `git status`, and the model reported the refusal and stopped (stop reason `done`). Not yet done: the interactive walk of the "Done when" list. What differs from the steps above:
 
 - **A local `.env` is loaded by Node, not by the harness.** The `harness` script passes `--env-file-if-exists=.env`, so the key and `HARNESS_MODEL` can live in a git-ignored `.env` (template: `.env.example`). The harness code still never reads the file.
 
