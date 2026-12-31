@@ -3,10 +3,10 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { simulateReadableStream } from 'ai'
 import { MockLanguageModelV4 } from 'ai/test'
-import { describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { z } from 'zod'
 import { runTurn } from '../src/harness/loop'
-import { adaptModel, parseSetting, resolveSetting } from '../src/harness/model'
+import { adaptModel, createModel, parseSetting, resolveSetting } from '../src/harness/model'
 import { loadRun, newRunId, saveRun } from '../src/harness/runs'
 import type { HarnessEvent, Message, Tool } from '../src/harness/types'
 
@@ -170,7 +170,116 @@ describe('model adapter over the AI SDK', () => {
   })
 })
 
+describe('openai-compatible provider', () => {
+  // The real provider package with `fetch` replaced, so these show what would go over the wire.
+  const SETTING = 'openai-compatible:vendor/model:tag'
+  const ADDRESS = 'http://server.test/v1'
+
+  const delta = (delta: unknown, finish_reason: string | null = null) => ({ id: 'r', model: 'vendor/model:tag', choices: [{ index: 0, delta, finish_reason }] })
+  const counts = (prompt_tokens: number, completion_tokens: number) => ({ id: 'r', model: 'vendor/model:tag', choices: [], usage: { prompt_tokens, completion_tokens, total_tokens: prompt_tokens + completion_tokens } })
+  const answer = [delta({ role: 'assistant', content: 'done' }), delta({}, 'stop'), counts(20, 2)]
+
+  /** Answers each request with the next reply, as a Chat Completions event stream. */
+  function server(replies: unknown[][]) {
+    const requests: { url: string; headers: Headers; body: any }[] = []
+    vi.stubGlobal('fetch', async (url: unknown, init: RequestInit) => {
+      requests.push({ url: String(url), headers: new Headers(init.headers), body: JSON.parse(String(init.body)) })
+      const chunks = replies[requests.length - 1].map((chunk) => `data: ${JSON.stringify(chunk)}\n\n`).join('')
+      return new Response(`${chunks}data: [DONE]\n\n`, { headers: { 'content-type': 'text/event-stream' } })
+    })
+    return requests
+  }
+
+  async function run(replies: unknown[][]) {
+    const requests = server(replies)
+    const events: HarnessEvent[] = []
+    const result = await runTurn({
+      model: createModel(SETTING), system: 'be brief', tools: [echo], approve: () => ({ allow: true }),
+      sink: (e) => events.push(e), signal: new AbortController().signal, history: [{ role: 'user', content: 'hi' }],
+    })
+    return { requests, events, result }
+  }
+
+  beforeEach(() => {
+    vi.stubEnv('OPENAI_COMPATIBLE_BASE_URL', ADDRESS)
+    vi.stubEnv('OPENAI_COMPATIBLE_API_KEY', undefined)
+    // Set in every test here: this provider must never use either of them.
+    vi.stubEnv('OPENAI_API_KEY', 'openai-key')
+    vi.stubEnv('OPENAI_BASE_URL', 'http://openai.test/v1')
+  })
+  afterEach(() => {
+    vi.unstubAllEnvs()
+    vi.unstubAllGlobals()
+  })
+
+  it.each([undefined, '', '  '])('refuses to start without an address (%j), naming the variable', (address) => {
+    vi.stubEnv('OPENAI_COMPATIBLE_BASE_URL', address)
+    expect(() => createModel(SETTING)).toThrow(/OPENAI_COMPATIBLE_BASE_URL/)
+  })
+
+  // Left to `fetch`, a bad value would be quoted whole in the error, and so in the transcript.
+  it.each([
+    ['OPENAI_COMPATIBLE_BASE_URL', 'http://user:hidden@server.test/v1'],
+    ['OPENAI_COMPATIBLE_BASE_URL', 'hidden.test:8000/v1'],
+    ['OPENAI_COMPATIBLE_BASE_URL', 'hidden/v1'],
+    ['OPENAI_COMPATIBLE_API_KEY', 'hidden\nkey'],
+    ['OPENAI_COMPATIBLE_API_KEY', 'hidden key'],
+  ])('refuses to start with a malformed %s, without repeating it (%j)', (name, value) => {
+    vi.stubEnv(name, value)
+    let error: unknown
+    try {
+      createModel(SETTING)
+    } catch (e) {
+      error = e
+    }
+    expect(String(error)).toContain(name)
+    expect(String(error)).not.toContain('hidden')
+  })
+
+  it('leaves the other providers alone when it has no address', () => {
+    vi.stubEnv('OPENAI_COMPATIBLE_BASE_URL', undefined)
+    for (const setting of ['gateway:vendor/model', 'anthropic:model', 'openai:model']) expect(createModel(setting).id).toBe(setting)
+  })
+
+  it.each([undefined, '', '  '])('sends no key when none is set (%j), even with an OpenAI key present', async (key) => {
+    vi.stubEnv('OPENAI_COMPATIBLE_API_KEY', key)
+    const { requests, result } = await run([answer])
+    expect(result.stop).toBe('done')
+    expect(requests.map((r) => r.url)).toEqual([`${ADDRESS}/chat/completions`])
+    expect(requests[0].headers.has('authorization')).toBe(false)
+    expect(JSON.stringify([...requests[0].headers, requests[0].body])).not.toContain('openai-key')
+  })
+
+  it('sends its own key to the configured address', async () => {
+    vi.stubEnv('OPENAI_COMPATIBLE_API_KEY', 'server-key')
+    const { requests } = await run([answer])
+    expect(requests.map((r) => r.url)).toEqual([`${ADDRESS}/chat/completions`])
+    expect(requests[0].headers.get('authorization')).toBe('Bearer server-key')
+  })
+
+  it('runs a tool call over Chat Completions and reports tokens for every step', async () => {
+    const call = { index: 0, id: 'c1', type: 'function', function: { name: 'echo', arguments: '{"say":"x"}' } }
+    const { requests, events, result } = await run([[delta({ role: 'assistant', tool_calls: [call] }), delta({}, 'tool_calls'), counts(10, 5)], answer])
+    expect(result).toMatchObject({ stop: 'done', spend: { knownCost: 0, stepsWithoutCost: 2 } })
+    expect(requests.map((r) => r.body.model)).toEqual(['vendor/model:tag', 'vendor/model:tag'])
+    expect(requests[1].body.messages.map((m: any) => m.role)).toEqual(['system', 'user', 'assistant', 'tool'])
+    expect(requests[1].body.messages[3]).toMatchObject({ tool_call_id: 'c1', content: 'said x' })
+    // A server may report tokens only when asked to.
+    expect(requests.map((r) => r.body.stream_options)).toEqual([{ include_usage: true }, { include_usage: true }])
+    // Exact, so that cost, cached and reasoning counts are absent when the server reports none.
+    expect(events.filter((e) => e.type === 'usage').map((e) => e.usage)).toEqual([
+      { inputTokens: 10, outputTokens: 5, totalTokens: 15, finishReason: 'tool-calls', model: 'vendor/model:tag' },
+      { inputTokens: 20, outputTokens: 2, totalTokens: 22, finishReason: 'stop', model: 'vendor/model:tag' },
+    ])
+  })
+})
+
 describe('model setting', () => {
+  it('accepts an openai-compatible server, with slashes and colons in the model id', () => {
+    expect(parseSetting('openai-compatible:vendor/model')).toEqual({ provider: 'openai-compatible', modelId: 'vendor/model' })
+    expect(parseSetting('openai-compatible:vendor/model:tag')).toEqual({ provider: 'openai-compatible', modelId: 'vendor/model:tag' })
+  })
+
   it('splits provider from model on the first colon only', () => {
     expect(parseSetting('gateway:vendor/model:free')).toEqual({ provider: 'gateway', modelId: 'vendor/model:free' })
     expect(() => parseSetting('vendor/model')).toThrow(/provider:model/)

@@ -31,7 +31,7 @@ export function isSecretPath(path: string): boolean {
 }
 
 /** Provider credentials that a shell command must not inherit. Only the names are used here, never the values. */
-export const HIDDEN_ENV = ['AI_GATEWAY_API_KEY', 'ANTHROPIC_API_KEY', 'OPENAI_API_KEY', 'VERCEL_OIDC_TOKEN']
+export const HIDDEN_ENV = ['AI_GATEWAY_API_KEY', 'ANTHROPIC_API_KEY', 'OPENAI_API_KEY', 'OPENAI_COMPATIBLE_API_KEY', 'VERCEL_OIDC_TOKEN']
 
 /** A copy of `env` without the provider credentials. Names are compared without case, as Windows does. */
 export function withoutProviderKeys(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {

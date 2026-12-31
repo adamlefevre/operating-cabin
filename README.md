@@ -16,7 +16,14 @@ Fill in `.env`, which git ignores:
 - `AI_GATEWAY_API_KEY`: a Vercel AI Gateway key
 - `HARNESS_MODEL`: the model to use, as `provider:model`, for example `gateway:<vendor>/<model>`
 
-The provider is `gateway`, `anthropic` or `openai`. For the last two, set `ANTHROPIC_API_KEY` or `OPENAI_API_KEY` in `.env` or the environment. There is no default model. Live runs cost money.
+The provider is `gateway`, `anthropic`, `openai` or `openai-compatible`. For `anthropic` and `openai`, set `ANTHROPIC_API_KEY` or `OPENAI_API_KEY` in `.env` or the environment. There is no default model. Live runs on a paid provider cost money.
+
+`openai-compatible:<model id>` uses a server that speaks the OpenAI Chat Completions API, such as vLLM. Set these in `.env` or the environment:
+
+- `OPENAI_COMPATIBLE_BASE_URL`: the server's address, usually ending in `/v1`, for example `http://localhost:8000/v1`. Required.
+- `OPENAI_COMPATIBLE_API_KEY`: the server's key. Leave it out if the server needs none.
+
+This provider never uses `OPENAI_API_KEY` or `OPENAI_BASE_URL`. It reports tokens but no cost, so a run with `--max-cost` stops with an error after its first step that calls a tool.
 
 ## Run it in a terminal
 

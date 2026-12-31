@@ -13,7 +13,7 @@ What this repo is working on, in what order. Read it before starting work and up
 It is built and tested offline. Still to do before it is done:
 
 - [ ] Walk the interactive "Done when" list in a terminal
-- [ ] Run it live on a second provider
+- [x] Run it live on a second provider
 - [ ] See it refuse a shell command in a live run
 
 ## Current sprint
@@ -45,6 +45,7 @@ No issue yet:
 
 Newest first. Keep about ten; older entries stay in git history.
 
+- 2026-12-30: Let the harness use an OpenAI-compatible server ([#23](https://github.com/adamlefevre/operating-cabin/issues/23))
 - 2026-12-30: Remove the Electron desktop app, leaving the harness ([#21](https://github.com/adamlefevre/operating-cabin/issues/21), [PR 22](https://github.com/adamlefevre/operating-cabin/pull/22))
 - 2026-12-26: Resume a harness run with feedback ([#12](https://github.com/adamlefevre/operating-cabin/issues/12), [PR 20](https://github.com/adamlefevre/operating-cabin/pull/20))
 - 2026-12-26: Stop a harness run at a cost limit ([#6](https://github.com/adamlefevre/operating-cabin/issues/6), [PR 19](https://github.com/adamlefevre/operating-cabin/pull/19))
