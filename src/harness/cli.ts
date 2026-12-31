@@ -2,7 +2,7 @@ import { createInterface } from 'node:readline/promises'
 import { runTurn } from './loop'
 import { describeCall, interactivePolicy, visible } from './permissions'
 import { buildSystemPrompt } from './prompt'
-import { capOutput, createTools } from './tools'
+import { createTools } from './tools'
 import type { Message, Model, Sink } from './types'
 
 /** The interactive front end. All terminal code lives here and in `permissions.ts`. */
@@ -14,6 +14,23 @@ const summarise = (name: string, input: unknown) => {
   if (name === 'edit') return `edit ${i.path}`
   if (name === 'shell') return `shell: ${i.command}`
   return name
+}
+
+const PREVIEW = { firstLines: 3, lastLines: 6, lineStart: 200, lineEnd: 100 }
+
+/**
+ * What the owner sees of a tool result; the model gets all of it. Keeps the end as well as the start,
+ * because a command's outcome, such as a test count, comes last. Blank lines are left out.
+ */
+export function preview(output: string): string {
+  const { firstLines, lastLines, lineStart, lineEnd } = PREVIEW
+  const lines = visible(output)
+    .split('\n')
+    .filter((line) => line.trim())
+    .map((line) => (line.length > lineStart + lineEnd ? `${line.slice(0, lineStart)} [line cut] ${line.slice(-lineEnd)}` : line))
+  const hidden = lines.length - firstLines - lastLines
+  if (hidden <= 0) return lines.join('\n')
+  return [...lines.slice(0, firstLines), `[... ${hidden} more lines ...]`, ...lines.slice(-lastLines)].join('\n')
 }
 
 export async function runInteractive(opts: { model: Model; cwd: string; maxSteps?: number }): Promise<void> {
@@ -45,8 +62,7 @@ export async function runInteractive(opts: { model: Model; cwd: string; maxSteps
       // Calls that need approval are shown in full by the policy instead.
       if (describeCall({ id: event.id, name: event.name, input: event.input }) === undefined) out(`> ${visible(summarise(event.name, event.input))}\n`)
     } else if (event.type === 'tool-result') {
-      const firstLines = capOutput(event.output.trimEnd(), 600).split('\n').slice(0, 8).join('\n    ')
-      out(`  [${event.name} ${event.status}] ${visible(firstLines)}\n`)
+      out(`  [${event.name} ${event.status}] ${preview(event.output).replaceAll('\n', '\n    ')}\n`)
     } else if (event.type === 'warning') {
       endLine()
       out(`[warning] ${visible(event.message)}\n`)
