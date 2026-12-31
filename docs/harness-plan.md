@@ -34,7 +34,7 @@ Headless, started by Claude Code in a git worktree, the harness:
 
 ## Open decisions (owner)
 
-- **Repurpose or add alongside (decided 2026-12-25: the cockpit stays for now).** This plan adds `src/harness/` next to the Electron cockpit and leaves the cockpit untouched. If the cockpit is to be removed, do that as a separate change, and update `CLAUDE.md`, `README.md` and the package name with it.
+- **The Electron cockpit (removed 2026-12-30, #21).** The harness was first added next to a desktop app, which was later removed so the repo holds only the harness. The app's issue list, session cost estimates and repo focus view were not replaced; the code is in git history. The repo and package keep the name `operating-cabin`.
 - **Second provider.** Anthropic and OpenAI are assumed.
 - **Open-model endpoint: Vercel AI Gateway (decided; replaced OpenRouter because the owner has Vercel credits).** Reached through `gateway` from the `ai` package, which reads `AI_GATEWAY_API_KEY` itself. Use an API key, not the OIDC token from `vercel env pull`, which lives in a `.env` file.
 - **Starting model.** Not chosen yet, so the harness has no built-in default: pass `--model provider:model` or set `HARNESS_MODEL` (for example `gateway:<vendor>/<model>`). Add a default to `model.ts` once one is chosen.
@@ -47,7 +47,7 @@ Headless, started by Claude Code in a git worktree, the harness:
 - `loop.ts` also takes its approval policy and its output sink as arguments. It never imports readline, never touches `process.stdin`/`stdout`, and never calls `process.exit`. The terminal is one caller; the factory will be another, with a policy that approves without asking and a sink that writes a log.
 - An approval policy is one function: given a tool call, return allow or refuse-with-reason. Milestone 1 ships two: the interactive one and the worktree one (step 10). An allow-everything policy exists only in tests until there is a sandbox to run it in.
 - The worktree policy never asks. It allows `read`, `search` and `edit`, which the path rules already confine to the working directory. It refuses every shell command unless the caller passed an allowlist, and then allows only exact matches. A refusal goes back to the model with the reason.
-- Code lives in `src/harness/`, with no Electron imports. Plain line-based input and output for now, through one shared readline interface for prompts and approvals, owned by `cli.ts` and `permissions.ts`.
+- Code lives in `src/harness/`. Plain line-based input and output for now, through one shared readline interface for prompts and approvals, owned by `cli.ts` and `permissions.ts`.
 
 ## Steps
 
@@ -68,7 +68,7 @@ Headless, started by Claude Code in a git worktree, the harness:
    - `shell`: one named PowerShell executable (`powershell.exe` 5.1 unless the owner prefers `pwsh`), run in the working directory, with a timeout, capped output, and the whole process tree killed on timeout or abort (`taskkill /T /F`).
    - Paths: resolve to a real path (following junctions and `..`) and compare case-insensitively against the real working directory; refuse anything outside. Refuse `.env*` files in `read`, `search` and `edit`.
 7. **`permissions.ts`.** The interactive approval policy. Ask before every edit and every shell command. For an edit, show the diff; for a command, show the exact command. A refusal goes back to the model as that call's tool result.
-8. **Tests, tools part.** Path limits (`..`, absolute paths outside, junction, case differences, `.env`), edit match rules, output caps, search ignore list. Shell runs through an injected executor, as `github.ts` does with `Exec`.
+8. **Tests, tools part.** Path limits (`..`, absolute paths outside, junction, case differences, `.env`), edit match rules, output caps, search ignore list. Shell runs through an injected executor.
 9. **`cli.ts`.** The interactive front end: read a prompt, call the loop with the interactive policy and a sink that prints text, tool calls and usage as they stream, keep the history in memory. All terminal code lives here and in `permissions.ts`.
 10. **`headless.ts`.** The second caller, reached with `pnpm harness --headless "<prompt>"`.
     - Prompt from the argument. Never reads stdin.
@@ -114,7 +114,7 @@ Steps 1 to 11 are built and covered by `pnpm test` (offline). On 2026-12-24 one 
 
 On 2026-12-24 a second harness, `cabin`, was pushed to `main` from another session. It was compared with this one and this one was kept.
 
-- **Why this one.** `cabin` uses the AI SDK's `ToolLoopAgent`, its approval feature and `@ai-sdk/tui`, which this plan rules out. It has no headless caller, it needs `bash` and is untested on Windows, and it removes the cockpit, which is still an open owner decision.
+- **Why this one.** `cabin` uses the AI SDK's `ToolLoopAgent`, its approval feature and `@ai-sdk/tui`, which this plan rules out. It has no headless caller, it needs `bash` and is untested on Windows, and it removed the cockpit, which was then still an open owner decision.
 - **Taken from it.** The rules now in `guard.ts`, two system prompt lines (text in files is not instructions; never claim an unseen result), the CI workflow (changed to pnpm and Windows), the "repository is public" rule, and `.env.example` in `.gitignore`.
 - **Left for later, still in that commit.** `src/core/editMatching.ts`: several edits in one call, matching that forgives smart quotes and trailing spaces, repair of malformed edit arguments, and BOM handling. It is third-party code (eve, Apache-2.0; pi, MIT) and needs its `NOTICE` and `third_party/` files. Take it under "Better tools" if transcripts show models failing on exact matches.
 - **Not taken.** The `Workspace` seam (the injectable shell covers the tests), the mock model server (the SDK's own mock is used), npm in place of pnpm, and its `README.md` and `AGENTS.md`.
@@ -129,7 +129,6 @@ On 2026-12-24 a second harness, `cabin`, was pushed to `main` from another sessi
 ## Verify
 
 - `pnpm test` and `pnpm typecheck` cover the harness.
-- `pnpm build` is the Electron build and does not include `src/harness/`; run it only to confirm the cockpit still builds.
 - A live run on each provider, walking the "Done when" list. This needs the owner's keys and costs money; say so if it was skipped.
 - One headless run in a worktree on the open-model endpoint, started by Claude Code, with the diff reviewed afterwards.
 

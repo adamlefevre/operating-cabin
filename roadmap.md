@@ -40,12 +40,12 @@ After #7:
 No issue yet:
 
 - Later harness work: "Toward parity with Claude Code" in [docs/harness-plan.md](docs/harness-plan.md)
-- Cockpit: a backlog and roadmap view, and starting sessions on macOS and Linux (from `CLAUDE.md`)
 
 ## Done
 
 Newest first. Keep about ten; older entries stay in git history.
 
+- 2026-12-30: Remove the Electron desktop app, leaving the harness ([#21](https://github.com/adamlefevre/operating-cabin/issues/21), [PR 22](https://github.com/adamlefevre/operating-cabin/pull/22))
 - 2026-12-26: Resume a harness run with feedback ([#12](https://github.com/adamlefevre/operating-cabin/issues/12), [PR 20](https://github.com/adamlefevre/operating-cabin/pull/20))
 - 2026-12-26: Stop a harness run at a cost limit ([#6](https://github.com/adamlefevre/operating-cabin/issues/6), [PR 19](https://github.com/adamlefevre/operating-cabin/pull/19))
 - 2026-12-26: Make the harness transcript explain each step ([#5](https://github.com/adamlefevre/operating-cabin/issues/5), [PR 18](https://github.com/adamlefevre/operating-cabin/pull/18))
@@ -55,4 +55,3 @@ Newest first. Keep about ten; older entries stay in git history.
 - 2026-12-24: Add and remove repos from the sidebar ([PR 3](https://github.com/adamlefevre/operating-cabin/pull/3))
 - 2026-12-24: Load a local `.env` for the harness and add the operator instruction ([PR 2](https://github.com/adamlefevre/operating-cabin/pull/2))
 - 2026-12-24: Add the harness, milestone 1 steps 1 to 11 ([PR 1](https://github.com/adamlefevre/operating-cabin/pull/1))
-- 2026-11-14: Scaffold the cockpit: issues across repos, cost estimates, repo focus

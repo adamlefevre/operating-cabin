@@ -61,7 +61,7 @@ export async function resolveInside(root: string, given: string): Promise<string
 const shown = (root: string, real: string) => relative(root, real).split(sep).join('/') || '.'
 
 // ---------------------------------------------------------------------------------------------
-// Shell executor (injectable, like `Exec` in core/github.ts, so tests never start a process)
+// Shell executor (injectable, so tests never start a process)
 // ---------------------------------------------------------------------------------------------
 
 export interface ShellResult {
