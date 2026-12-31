@@ -74,6 +74,30 @@ export type ShellExec = (command: string, opts: { cwd: string; timeoutMs: number
 
 export const SHELL_EXECUTABLE = 'powershell.exe'
 
+/** Gathers output as it arrives without holding all of it: the first `max` characters and the last `max`. */
+export function collectOutput(max: number) {
+  let head = ''
+  let tail = ''
+  let dropped = 0
+  const trim = () => {
+    if (tail.length <= max) return
+    dropped += tail.length - max
+    tail = tail.slice(-max)
+  }
+  return {
+    add(chunk: string) {
+      const room = max - head.length
+      head += chunk.slice(0, room)
+      tail += chunk.slice(room)
+      if (tail.length > 2 * max) trim() // not on every chunk, which would copy the tail each time
+    },
+    text() {
+      trim()
+      return dropped ? `${head}\n[... ${dropped} characters were not kept ...]\n${tail}` : head + tail
+    },
+  }
+}
+
 /** Runs one command in Windows PowerShell 5.1, without the provider keys in its environment. On timeout or abort the whole process tree is killed. */
 export const realShell: ShellExec = (command, { cwd, timeoutMs, signal }) =>
   new Promise((done, fail) => {
@@ -83,11 +107,9 @@ export const realShell: ShellExec = (command, { cwd, timeoutMs, signal }) =>
       windowsHide: true,
       stdio: ['ignore', 'pipe', 'pipe'],
     })
-    let output = ''
+    const output = collectOutput(2 * LIMITS.shellChars)
     let timedOut = false
-    const collect = (chunk: Buffer) => {
-      if (output.length < 4 * LIMITS.shellChars) output += chunk.toString('utf8')
-    }
+    const collect = (chunk: Buffer) => output.add(chunk.toString('utf8'))
     child.stdout.on('data', collect)
     child.stderr.on('data', collect)
 
@@ -112,7 +134,7 @@ export const realShell: ShellExec = (command, { cwd, timeoutMs, signal }) =>
     })
     child.on('close', (exitCode) => {
       cleanup()
-      done({ exitCode, output, timedOut })
+      done({ exitCode, output: output.text(), timedOut })
     })
     if (signal.aborted) killTree()
   })
@@ -128,6 +150,9 @@ export function capOutput(text: string, max: number): string {
   const tail = text.slice(text.length - Math.floor(max * 0.6))
   return `${head}\n[... ${text.length - head.length - tail.length} characters left out of the middle ...]\n${tail}`
 }
+
+/** Colour and text style codes only. Codes that move the cursor or clear text are kept, so that whoever prints the output can show them. */
+const withoutColour = (text: string) => text.replace(/\u001b\[[0-9;:]*m/g, '')
 
 export function countOccurrences(haystack: string, needle: string): number {
   let count = 0
@@ -319,7 +344,7 @@ export async function createTools(opts: ToolOptions): Promise<Tool[]> {
     async run({ command, timeout_seconds }: { command: string; timeout_seconds?: number }, { signal }) {
       const seconds = timeout_seconds ?? LIMITS.shellTimeoutSeconds
       const result = await shell(command, { cwd: root, timeoutMs: seconds * 1000, signal })
-      const output = capOutput(result.output.trimEnd(), LIMITS.shellChars) || '(no output)'
+      const output = capOutput(withoutColour(result.output).trimEnd(), LIMITS.shellChars) || '(no output)'
       if (signal.aborted) throw new Error(`The command was stopped.\n${output}`)
       if (result.timedOut) throw new Error(`Timed out after ${seconds} seconds and was killed.\n${output}`)
       return `Exit code ${result.exitCode}.\n${output}`

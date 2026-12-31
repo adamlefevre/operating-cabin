@@ -2,13 +2,14 @@ import { mkdir, mkdtemp, readdir, readFile, realpath, rm, symlink, writeFile } f
 import { homedir, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
+import { preview } from '../src/harness/cli'
 import { guardCommand, HIDDEN_ENV, isSecretPath, withoutProviderKeys } from '../src/harness/guard'
 import { EXIT_CODES, isLinkedWorktree, parseMaxCost, runHeadless, worktreePolicy } from '../src/harness/headless'
 import { runTurn } from '../src/harness/loop'
 import { describeCall, interactivePolicy, visible } from '../src/harness/permissions'
 import { buildSystemPrompt } from '../src/harness/prompt'
 import { loadRun, newRunId, RUNS_DIR } from '../src/harness/runs'
-import { capOutput, createTools, LIMITS, resolveInside, type ShellExec } from '../src/harness/tools'
+import { capOutput, collectOutput, createTools, LIMITS, resolveInside, type ShellExec } from '../src/harness/tools'
 import type { ApprovalPolicy, HarnessEvent, Message, Model, Tool, ToolCall } from '../src/harness/types'
 
 // Everything here is offline: a scripted fake model, no provider SDK, no terminal, no real shell.
@@ -410,12 +411,59 @@ describe('tools: read, search, edit, shell', () => {
     await expect(run('shell', { command: 'sleep' })).rejects.toThrow(`Timed out after ${LIMITS.shellTimeoutSeconds} seconds and was killed.\npartial`)
   })
 
+  it('takes colour codes out of command output, and no other control codes', async () => {
+    const { root } = await sandboxDir()
+    const output = '\u001b[1m\u001b[38;5;46m RUN \u001b[0m v5\u001b[m\u001b[2K\u001b[1A array[1m] \u001b]0;title\u0007\n'
+    const { run } = await toolbox(root, async () => ({ exitCode: 0, output, timedOut: false }))
+    expect(await run('shell', { command: 'x' })).toBe('Exit code 0.\n RUN  v5\u001b[2K\u001b[1A array[1m] \u001b]0;title\u0007')
+  })
+
+  it('does not count colour codes towards the output cap', async () => {
+    const { root } = await sandboxDir()
+    const output = '\u001b[31mx\u001b[39m'.repeat(LIMITS.shellChars / 4)
+    const { run } = await toolbox(root, async () => ({ exitCode: 0, output, timedOut: false }))
+    expect(await run('shell', { command: 'x' })).toBe(`Exit code 0.\n${'x'.repeat(LIMITS.shellChars / 4)}`)
+  })
+
+  it('collects the start and the end of very long output, and says how much was dropped', () => {
+    const whole = collectOutput(10)
+    for (const chunk of ['01234', '56789abc', 'defghij']) whole.add(chunk)
+    expect(whole.text()).toBe('0123456789abcdefghij')
+
+    const long = collectOutput(10)
+    for (const chunk of ['START56789', 'x'.repeat(1000), 'y', 'z'.repeat(6), 'END']) long.add(chunk)
+    expect(long.text()).toBe('START56789\n[... 1000 characters were not kept ...]\nyzzzzzzEND')
+  })
+
   it('capOutput leaves short text alone', () => {
     expect(capOutput('short', 100)).toBe('short')
   })
 })
 
 // ---------------------------------------------------------------------------------------------
+
+describe('tool result preview', () => {
+  const lines = (from: number, to: number) => Array.from({ length: to - from + 1 }, (_, i) => `line ${from + i}`)
+
+  it('shows a short result whole, without its blank lines', () => {
+    expect(preview('Exit code 0.\r\n\r\n  done\n\n')).toBe('Exit code 0.\n  done')
+    expect(preview(lines(1, 9).join('\n'))).toBe(lines(1, 9).join('\n'))
+  })
+
+  it('shows the start and the end of a long result, and says how much is not shown', () => {
+    expect(preview(lines(1, 20).join('\n')).split('\n')).toEqual([...lines(1, 3), '[... 11 more lines ...]', ...lines(15, 20)])
+  })
+
+  it('cuts the middle out of a very long line, such as progress that rewrites itself', () => {
+    const shown = preview(`START ${'10%\r'.repeat(500)}DONE`)
+    expect(shown.length).toBeLessThan(400)
+    expect(shown).toMatch(/^START 10%\\u000d.* \[line cut\] .*10%\\u000dDONE$/)
+  })
+
+  it('still makes control characters visible', () => {
+    expect(preview('ok\u001b[2K')).toBe('ok\\u001b[2K')
+  })
+})
 
 describe('interactive policy', () => {
   const policyWith = (answer: string) => {
