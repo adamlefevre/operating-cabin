@@ -45,7 +45,7 @@ No issue yet:
 
 Newest first. Keep about ten; older entries stay in git history.
 
-- 2026-12-30: Remove the Electron desktop app, leaving the harness ([#21](https://github.com/adamlefevre/operating-cabin/issues/21))
+- 2026-12-30: Remove the Electron desktop app, leaving the harness ([#21](https://github.com/adamlefevre/operating-cabin/issues/21), [PR 22](https://github.com/adamlefevre/operating-cabin/pull/22))
 - 2026-12-26: Resume a harness run with feedback ([#12](https://github.com/adamlefevre/operating-cabin/issues/12), [PR 20](https://github.com/adamlefevre/operating-cabin/pull/20))
 - 2026-12-26: Stop a harness run at a cost limit ([#6](https://github.com/adamlefevre/operating-cabin/issues/6), [PR 19](https://github.com/adamlefevre/operating-cabin/pull/19))
 - 2026-12-26: Make the harness transcript explain each step ([#5](https://github.com/adamlefevre/operating-cabin/issues/5), [PR 18](https://github.com/adamlefevre/operating-cabin/pull/18))
