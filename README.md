@@ -1,26 +1,54 @@
 # Operating Cabin
 
-A desktop cockpit for Claude Code. Run it alongside your terminal to see:
+A coding harness for the terminal that runs on any provider's model. It reads and searches the files in a directory, edits them and runs PowerShell commands, either with you approving each change or headless with nobody present. The agent loop is written here rather than taken from a library. Design and status: [docs/harness-plan.md](docs/harness-plan.md).
 
-- open GitHub issues across all your repos, filterable by label, with a button that opens a Claude session on one
-- estimated cost per session, per repo and in total, from Claude Code's local transcripts
-- a repo focus toggle that filters everything above
+It is written for Windows.
 
-The window title is `<owner>/<repo> - Operating Cabin` while a repo is focused, so time trackers that record window titles can tell which repo you are in.
+## Set up
 
-## Run
-
-Needs Node, pnpm and the `gh` CLI logged in.
+Needs Node 24 and a recent pnpm (CI uses 12.21.0; pnpm 9 does not work).
 
     pnpm install
-    pnpm dev
+    Copy-Item .env.example .env
 
-Add or remove repos from the sidebar using each repo's GitHub slug (`owner/name`) and absolute local checkout path. Settings are stored in `config.json` in the app's data folder (`%APPDATA%\operating-cabin\config.json` on Windows).
+Fill in `.env`, which git ignores:
 
-## Cost accuracy
+- `AI_GATEWAY_API_KEY`: a Vercel AI Gateway key
+- `HARNESS_MODEL`: the model to use, as `provider:model`, for example `gateway:<vendor>/<model>`
 
-Costs are estimates. The built-in per-token rates are placeholders. Put real rates in `prices.json` next to `config.json`:
+The provider is `gateway`, `anthropic` or `openai`. For the last two, set `ANTHROPIC_API_KEY` or `OPENAI_API_KEY` in `.env` or the environment. There is no default model. Live runs cost money.
 
-    { "claude-sonnet-5-5": { "input": 3, "output": 15, "cacheRead": 0.3, "cacheWrite5m": 3.75, "cacheWrite1h": 6 } }
+## Run it in a terminal
 
-Rates are USD per million tokens.
+    pnpm harness
+    pnpm harness --model provider:model --cwd <dir>
+
+Type a request. The harness asks before every edit and shell command, showing the diff or the exact command; a refusal goes back to the model. Ctrl+C stops the current turn. `exit`, or Ctrl+C at the prompt, quits.
+
+## Run it headless
+
+    pnpm -s harness --headless --cwd <worktree> "<task>"
+
+The directory must be a linked git worktree (`git worktree add`), so the file tools can't write to the main checkout. Output is one JSON object per line on stdout.
+
+- Shell commands are refused unless passed exactly with `--allow-shell "<command>"` (repeatable).
+- `--max-steps <n>` caps the model steps.
+- `--max-cost <dollars>` stops once the reported cost reaches the limit. The last step can go over. Only `gateway` reports costs, so with another provider the run stops with an error after its first step that calls a tool.
+- `--resume <run> "<feedback>"` carries on an earlier run, using the `run` value from its start or stop line. Allowed commands and limits must be passed again.
+
+Exit codes: 0 done, 2 step cap, 3 aborted, 4 error, 5 cost limit, 1 usage or start-up error.
+
+Runs are saved in `~/.operating-cabin/harness-runs/`. They hold file contents and command output, and nothing deletes them.
+
+`pnpm harness --help` lists every option.
+
+## Safety
+
+There is no sandbox. The file tools refuse paths outside the working directory, `.git`, `.env` and `.env.*` files (templates such as `.env.example` excepted) and credential files, and commands don't inherit the provider keys. A shell command you approve or allow can still read and change anything you can, so read it first. A worktree keeps edits reviewable; it does not contain a process.
+
+## Develop
+
+    pnpm typecheck
+    pnpm test
+
+The tests run offline.
