@@ -51,7 +51,7 @@ Runs are saved in `~/.operating-cabin/harness-runs/`. They hold file contents an
 
 ## Safety
 
-There is no sandbox. The file tools refuse paths outside the working directory, `.git`, `.env` and `.env.*` files (templates such as `.env.example` excepted) and credential files, and commands don't inherit the provider keys. A shell command you approve or allow can still read and change anything you can, so read it first. A worktree keeps edits reviewable; it does not contain a process.
+There is no sandbox. The file tools refuse paths outside the working directory, `.git`, `.env` and `.env.*` files (templates such as `.env.example` excepted) and credential files, and commands don't inherit the provider keys listed in `HIDDEN_ENV` in `src/harness/guard.ts`. A key under any other name is inherited. Even a listed key can still be looked up by a command if it is saved in your Windows user environment variables. A shell command you approve or allow can still read and change anything you can, so read it first. A worktree keeps edits reviewable; it does not contain a process.
 
 ## Develop
 

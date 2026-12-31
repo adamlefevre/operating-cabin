@@ -498,8 +498,8 @@ describe('guard', () => {
   })
 
   it('removes the provider keys from a command environment, whatever their case', () => {
-    const env = withoutProviderKeys({ PATH: 'p', AI_GATEWAY_API_KEY: 'a', Anthropic_Api_Key: 'b', OPENAI_API_KEY: 'c', OpenAI_Compatible_Api_Key: 'd', OTHER: 'o' })
-    expect(env).toEqual({ PATH: 'p', OTHER: 'o' })
+    const env = withoutProviderKeys({ PATH: 'p', AI_GATEWAY_API_KEY: 'a', Anthropic_Api_Key: 'b', OPENAI_API_KEY: 'c', OpenAI_Compatible_Api_Key: 'd', Spark_Vllm_Api_Key: 'e', SPARK_HOME: 's', OTHER: 'o' })
+    expect(env).toEqual({ PATH: 'p', SPARK_HOME: 's', OTHER: 'o' })
     for (const name of HIDDEN_ENV) expect(env[name]).toBeUndefined()
   })
 

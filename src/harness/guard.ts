@@ -30,8 +30,11 @@ export function isSecretPath(path: string): boolean {
   return path.split(/[\\/]+/).filter(Boolean).some(isSecretName)
 }
 
-/** Provider credentials that a shell command must not inherit. Only the names are used here, never the values. */
-export const HIDDEN_ENV = ['AI_GATEWAY_API_KEY', 'ANTHROPIC_API_KEY', 'OPENAI_API_KEY', 'OPENAI_COMPATIBLE_API_KEY', 'VERCEL_OIDC_TOKEN']
+/**
+ * Provider credentials that a shell command must not inherit. Only the names are used here, never the values.
+ * The harness does not read SPARK_VLLM_API_KEY; it is hidden because it can hold the same key as OPENAI_COMPATIBLE_API_KEY.
+ */
+export const HIDDEN_ENV = ['AI_GATEWAY_API_KEY', 'ANTHROPIC_API_KEY', 'OPENAI_API_KEY', 'OPENAI_COMPATIBLE_API_KEY', 'SPARK_VLLM_API_KEY', 'VERCEL_OIDC_TOKEN']
 
 /** A copy of `env` without the provider credentials. Names are compared without case, as Windows does. */
 export function withoutProviderKeys(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
