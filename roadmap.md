@@ -51,6 +51,7 @@ No issue yet:
 
 Newest first. Keep about ten; older entries stay in git history.
 
+- 2026-12-30: Show how a command ended, without its colour codes ([PR 28](https://github.com/adamlefevre/operating-cabin/pull/28))
 - 2026-12-30: Hide `SPARK_VLLM_API_KEY` from shell commands ([PR 27](https://github.com/adamlefevre/operating-cabin/pull/27))
 - 2026-12-30: Let the harness use an OpenAI-compatible server ([#23](https://github.com/adamlefevre/operating-cabin/issues/23), [PR 25](https://github.com/adamlefevre/operating-cabin/pull/25))
 - 2026-12-30: Remove the Electron desktop app, leaving the harness ([#21](https://github.com/adamlefevre/operating-cabin/issues/21), [PR 22](https://github.com/adamlefevre/operating-cabin/pull/22))
