@@ -1,5 +1,6 @@
 import { anthropic } from '@ai-sdk/anthropic'
 import { openai } from '@ai-sdk/openai'
+import { createOpenAICompatible } from '@ai-sdk/openai-compatible'
 import { gateway, streamText, tool, type LanguageModel, type LanguageModelUsage, type ModelMessage } from 'ai'
 import type { Message, Model, ModelEvent, Usage } from './types'
 
@@ -11,8 +12,11 @@ import type { Message, Model, ModelEvent, Usage } from './types'
 
 /** Read by `resolveSetting` when no `--model` flag is given. */
 export const MODEL_ENV = 'HARNESS_MODEL'
-/** `gateway` is the Vercel AI Gateway, which ships inside the `ai` package. Its model ids look like "vendor/model". */
-export const PROVIDERS = ['gateway', 'anthropic', 'openai'] as const
+/**
+ * `gateway` is the Vercel AI Gateway, which ships inside the `ai` package. Its model ids look like "vendor/model".
+ * `openai-compatible` is a server the owner names, reached over Chat Completions; `openai` uses the Responses API.
+ */
+export const PROVIDERS = ['gateway', 'anthropic', 'openai', 'openai-compatible'] as const
 export type Provider = (typeof PROVIDERS)[number]
 
 export function parseSetting(setting: string): { provider: Provider; modelId: string } {
@@ -39,13 +43,35 @@ export function resolveSetting(flag: string | undefined, env: Record<string, str
   return setting
 }
 
-// API keys are read by the provider packages themselves from AI_GATEWAY_API_KEY,
-// ANTHROPIC_API_KEY and OPENAI_API_KEY. This file never reads, prints or logs them.
+// The other provider packages read their own keys, from AI_GATEWAY_API_KEY, ANTHROPIC_API_KEY and
+// OPENAI_API_KEY. The openai-compatible package reads nothing from the environment, so its address
+// and key are handed over below. This file never prints or logs a key.
 function languageModel(setting: string): LanguageModel {
   const { provider, modelId } = parseSetting(setting)
   if (provider === 'anthropic') return anthropic(modelId)
   if (provider === 'openai') return openai(modelId)
+  if (provider === 'openai-compatible') return openaiCompatible(modelId)
   return gateway(modelId)
+}
+
+/** Never falls back to OPENAI_API_KEY or OPENAI_BASE_URL: a key meant for one server must not reach another. */
+function openaiCompatible(modelId: string): LanguageModel {
+  const baseURL = process.env.OPENAI_COMPATIBLE_BASE_URL?.trim()
+  if (!baseURL) {
+    throw new Error('The openai-compatible provider needs the address of its server. Set OPENAI_COMPATIBLE_BASE_URL, for example http://localhost:8000/v1.')
+  }
+  // Bad values are caught here, and not repeated, because `fetch` would quote them in its error.
+  const url = URL.canParse(baseURL) ? new URL(baseURL) : undefined
+  if (!url || !/^https?:$/.test(url.protocol) || url.username || url.password) {
+    throw new Error('OPENAI_COMPATIBLE_BASE_URL must be an http:// or https:// address with no user name or password in it.')
+  }
+  // Optional: with no key, requests carry no Authorization header.
+  const apiKey = process.env.OPENAI_COMPATIBLE_API_KEY?.trim() || undefined
+  if (apiKey && !/^[\x21-\x7e]+$/.test(apiKey)) {
+    throw new Error('OPENAI_COMPATIBLE_API_KEY has a space, line break or other character that a key cannot contain.')
+  }
+  // Without `includeUsage` the server is not asked for token counts.
+  return createOpenAICompatible({ name: 'openai-compatible', baseURL, apiKey, includeUsage: true })(modelId)
 }
 
 const text = (v: unknown): string | undefined => (typeof v === 'string' && v ? v : undefined)

@@ -19,7 +19,7 @@ Sibling of the `home` repo.
 ## Commands
 
 - `pnpm test` (vitest, offline), `pnpm typecheck`
-- `pnpm harness --model provider:model` (or set `HARNESS_MODEL`); `pnpm harness --help` for headless flags. Provider keys come from the environment; the harness never reads them itself.
+- `pnpm harness --model provider:model` (or set `HARNESS_MODEL`); `pnpm harness --help` for headless flags. Provider keys come from the environment; the harness never reads them itself, except that `model.ts` passes `OPENAI_COMPATIBLE_API_KEY` to its provider package.
 
 ## Making changes through the harness
 

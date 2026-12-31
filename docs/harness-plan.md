@@ -81,7 +81,7 @@ Headless, started by Claude Code in a git worktree, the harness:
 
 ## Status
 
-Steps 1 to 11 are built and covered by `pnpm test` (offline). On 2026-12-24 one headless run in a worktree succeeded on `gateway:vercel/auto`, started by Claude Code with the diff reviewed, and the "use the harness" instruction was added to `CLAUDE.md`. Not yet done: the interactive walk of the "Done when" list, a live run on a second provider, and a live shell refusal (the model in that run never tried a command). What differs from the steps above:
+Steps 1 to 11 are built and covered by `pnpm test` (offline). On 2026-12-24 one headless run in a worktree succeeded on `gateway:vercel/auto`, started by Claude Code with the diff reviewed, and the "use the harness" instruction was added to `CLAUDE.md`. On 2026-12-30 a second provider passed the same kind of run: `openai-compatible:nvidia/Qwen3.6-35B-A3B-NVFP4` on a self-hosted vLLM server read a file, edited it and read it back. Not yet done: the interactive walk of the "Done when" list, and a live shell refusal (the model in the first run never tried a command, and the second was not asked to). What differs from the steps above:
 
 - **A local `.env` is loaded by Node, not by the harness.** The `harness` script passes `--env-file-if-exists=.env`, so the key and `HARNESS_MODEL` can live in a git-ignored `.env` (template: `.env.example`). The harness code still never reads the file.
 
@@ -108,7 +108,11 @@ Steps 1 to 11 are built and covered by `pnpm test` (offline). On 2026-12-24 one 
   - A missing or damaged run is a start-up error (exit code 1). A worktree that no longer exists is a stop line with reason `error` (exit code 4). Neither calls the model.
   - The harness does not track which files the model has read. The headless system prompt tells it to read a file again after feedback. When tracking is added (issue 11), a resumed run must start with none, because the operator may have changed files in between.
   - With `openai:`, the history refers to earlier replies by an id that OpenAI holds, so resuming also depends on OpenAI still having them.
-- **`tests/harness-model.test.ts`** checks `model.ts` against the AI SDK's own mock model: one SDK call per step, and the history our loop builds is accepted back.
+- **`openai-compatible:<model id>` runs on a self-hosted server** (#23), over Chat Completions through `@ai-sdk/openai-compatible`. The `openai` provider uses the Responses API, which such servers often handle only in part: against vLLM its second step failed.
+  - `OPENAI_COMPATIBLE_BASE_URL` is required; without it the provider is a start-up error (exit code 1). `OPENAI_COMPATIBLE_API_KEY` is optional. `model.ts` reads both, only when this provider is chosen, because the package reads nothing from the environment. A malformed address or key is also a start-up error, which names the variable and never repeats the value.
+  - It never falls back to `OPENAI_API_KEY` or `OPENAI_BASE_URL`, so a key meant for one server is not sent to another.
+  - It reports input and output tokens but no cost, so `--max-cost` stops a run after its first step that calls a tool. Reasoning output and token details are not handled specially yet.
+- **`tests/harness-model.test.ts`** checks `model.ts` against the AI SDK's own mock model: one SDK call per step, and the history our loop builds is accepted back. The `openai-compatible` tests use the real provider package with `fetch` replaced, to check which address and key a request carries.
 
 ## The other implementation (`cabin`, commit `fe4f1c4`)
 
@@ -121,7 +125,7 @@ On 2026-12-24 a second harness, `cabin`, was pushed to `main` from another sessi
 
 ## Rules
 
-- API keys come from environment variables that the provider packages read. Never read, print or log keys or `.env` files.
+- API keys come from environment variables that the provider packages read. The one exception is `OPENAI_COMPATIBLE_API_KEY`, which `model.ts` reads and passes to its package. Never print or log keys, and never read `.env` files.
 - There is no sandbox. The `.env` block covers only the file tools; an approved shell command can read anything the owner can. Shell approval is the only safeguard, so the approval prompt must show the full command.
 - The worktree is not a sandbox either. It keeps edits out of the main checkout and makes them reviewable; it does not contain a process. An allowlisted command such as `pnpm test` runs code the model may have just edited, including `package.json` scripts, with the owner's full access. Leave the allowlist empty unless the task needs it, and prefer having the operator run tests after reading the diff.
 - Nothing from a headless run reaches a real branch until its diff has been reviewed.

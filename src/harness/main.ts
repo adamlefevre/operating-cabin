@@ -12,13 +12,16 @@ const USAGE = `Usage:
   pnpm -s harness --headless [--model provider:model] [--cwd <worktree>] [--max-steps <n>] [--max-cost <dollars>] [--allow-shell "<command>"]... "<prompt>"
   pnpm -s harness --headless --resume <run> [--model provider:model] [--max-steps <n>] [--max-cost <dollars>] [--allow-shell "<command>"]... "<feedback>"
 
-  --model        provider:model, where provider is gateway, anthropic or openai. Defaults to ${MODEL_ENV}.
+  --model        provider:model, where provider is gateway, anthropic, openai or openai-compatible. Defaults to ${MODEL_ENV}.
+                 openai-compatible is a server that speaks Chat Completions, such as vLLM. It needs its address in
+                 OPENAI_COMPATIBLE_BASE_URL, and its key in OPENAI_COMPATIBLE_API_KEY if the server wants one.
   --cwd          Directory the tools work in. Defaults to the current directory.
   --headless     Run one prompt with nobody present. JSON lines on stdout. The directory must be a linked git worktree.
   --max-steps    Cap on model steps in a turn.
   --max-cost     Headless only: stop once the reported cost reaches this many US dollars. A step's cost is only
                  known after it finishes, so the last step can go over the limit. If a step reports no cost,
-                 the run says the limit cannot be enforced and stops with an error. Only gateway reports costs.
+                 the run says the limit cannot be enforced and stops with an error. Only gateway reports costs, so
+                 with any other provider, openai-compatible included, that is after the first step that calls a tool.
   --allow-shell  Headless only, repeatable: an exact shell command that may run. Without it every command is refused.
   --resume       Headless only: carry on an earlier run in its own worktree, with the feedback as the next message.
                  <run> is the "run" value on that run's start and stop lines. It keeps the run's model unless --model
