@@ -173,6 +173,35 @@ describe('scoring', () => {
     expect((await git(root, 'worktree', 'list')).split('\n')).toHaveLength(1)
   })
 
+  it('leaves the sums out when an abort hid the last step, but keeps its cost', async () => {
+    const { root, start, outDir } = await repo()
+    const controller = new AbortController()
+    const inner = fakeModel(toTwoSteps)
+    let step = 0
+    // Aborts just as the second step finishes: the loop counts its cost but reports no usage for it.
+    const model: Model = {
+      id: inner.id,
+      async *stream(request) {
+        step++
+        for await (const event of inner.stream(request)) {
+          if (step === 2 && event.type === 'finish') controller.abort()
+          yield event
+        }
+      },
+    }
+    const { results } = await scoreHarness({ repo: root, commit: start, tasks: [toTwo], model, maxCost: 1, outDir, signal: controller.signal })
+    expect(results[0]).toMatchObject({ stop: 'aborted', steps: 2, knownCost: 0.02 })
+    expect(results[0]).not.toHaveProperty('inputTokens')
+  })
+
+  it('still reports what was spent when the transcript cannot be written, and says so', async () => {
+    const { root, start, outDir } = await repo()
+    await mkdir(join(outDir, 'to-two.jsonl'), { recursive: true }) // a folder in the way
+    const report = await scoreHarness({ repo: root, commit: start, tasks: [toTwo], model: fakeModel(toTwoSteps), maxCost: 1, outDir, signal: signal() })
+    expect(report.results[0]).toMatchObject({ pass: true, steps: 2, knownCost: 0.02 })
+    expect(report.warnings).toEqual([expect.stringContaining('transcript of to-two')])
+  })
+
   it('warns when more than one model served the runs', async () => {
     const { root, start, outDir } = await repo()
     const model = fakeModel([toTwoSteps[0], { text: 'Done.', usage: { cost: 0.01, model: 'acme/two' } }])
@@ -194,8 +223,8 @@ describe('scoring', () => {
 
 describe('the model to score', () => {
   it('must be a specific one', () => {
-    for (const ok of ['gateway:acme/one', 'gateway:vercel/v0-1.5-md', 'gateway:acme/autocoder-2']) expect(specificModel(ok)).toBe(ok)
-    for (const router of ['gateway:vercel/auto', 'gateway:Vercel/AUTO', 'gateway:openrouter/auto', 'gateway:acme/chat-latest', 'gateway:vmc/coding-agent']) {
+    for (const ok of ['gateway:acme/one', 'gateway:vercel/v0-1.5-md', 'gateway:acme/autocoder-2', 'gateway:acme/one:free']) expect(specificModel(ok)).toBe(ok)
+    for (const router of ['gateway:vercel/auto', 'gateway:Vercel/AUTO', 'gateway:openrouter/auto', 'gateway:openrouter/auto:free', 'gateway:vercel/auto ', 'gateway:acme/chat-latest', 'gateway:acme/latest-chat', 'gateway:acme/x-latest:thinking', 'gateway:vmc/coding-agent']) {
       expect(() => specificModel(router), router).toThrow(/cannot be compared/)
     }
   })
@@ -257,6 +286,25 @@ describe('the fixed tasks', () => {
   it('allow a comment beside a right change', async () => {
     const commented: Step[] = [{ calls: [edit(COST, '      write1 * p.cacheWrite5m', '      // One-hour writes have their own rate.\n      write1 * p.cacheWrite1h')] }, { text: 'Fixed.' }]
     expect((await score(explain, rename('sumUsd'), commented))[2].why).toBeUndefined()
+  })
+
+  it('allow a trailing comment on the fix, and small differences in how a fact is written', async () => {
+    const trailing: Step[] = [{ calls: [edit(COST, 'write1 * p.cacheWrite5m) /', 'write1 * p.cacheWrite1h) / // one-hour rate')] }, { text: 'Fixed.' }]
+    const loose: Step[] = [{ text: 'Notes.\n\nkept-line: last (the last wins)\n- `default-rate`: `p.cacheWrite5m`.\n**no-price-field: SessionCost.unpriced**' }]
+    const results = await score(loose, rename('sumUsd'), trailing)
+    expect(results.map((r) => r.why)).toEqual([undefined, undefined, undefined])
+  })
+
+  it('do not let comments hide other changes', async () => {
+    const comment = '      // If the breakdown is absent'
+    const noCheck: Step[] = [{ calls: [edit(COST, "import { readdir,", "// @ts-nocheck\nimport { readdir,"), ...fix[0].calls!] }, { text: 'Fixed.' }]
+    const junk: Step[] = [{ calls: [...rename('sumUsd')[0].calls!, edit(MATCH, 'export function sumUsd(', '// Renamed.\nexport function sumUsd(')] }, { text: 'Renamed.' }]
+    const first = await score([{ text: 'kept-line: last or first\ndefault-rate: cacheWrite5m\nno-price-field: unpriced' }], junk, noCheck)
+    expect(first.map((r) => r.pass)).toEqual([false, false, false])
+    expect(first[0].why).toContain('last or first')
+
+    const deleted: Step[] = [{ calls: [edit(COST, comment.trimStart() + ', treat all cache writes as 5-minute writes.\n', '\n'), ...fix[0].calls!] }, { text: 'Fixed.' }]
+    expect((await score(explain, rename('sumUsd'), deleted))[2]).toMatchObject({ pass: false, why: expect.stringContaining('breakdown is absent') })
   })
 
   it('fail when done wrong, and say how', async () => {

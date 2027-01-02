@@ -11,11 +11,26 @@ import type { Files, ScoreTask } from './score'
 /** The commit every task starts from, on `main`. It is older than this file, so a run cannot find the answers here. */
 export const START_COMMIT = '7ca9b96306d3cfbfe4e70edf992ede7d94b3aca2'
 
-/** Lines that matter: without indentation, blank lines and whole-line `//` comments, which a right solution may add. */
-const significant = (text: string) => text.split('\n').map((l) => l.trim()).filter((l) => l && !l.startsWith('//'))
+/** Lines without indentation and blank lines. */
+const lines = (text: string) => text.split('\n').map((l) => l.trim()).filter(Boolean)
+
+/** A comment that explains, not one that switches a check off. */
+const isComment = (text: string) => /^\/\/(?!\s*(@ts-|eslint|biome))/.test(text)
+
+/** The first line where `got` is not `want`, or `undefined`. New `//` comments may be let through; a missing one never is. */
+function firstDifference(want: string[], got: string[], allowComments: boolean): { want?: string; got?: string } | undefined {
+  let w = 0
+  for (const line of got) {
+    const wanted = want[w]
+    if (line === wanted) w++
+    else if (allowComments && wanted !== undefined && line.startsWith(wanted) && isComment(line.slice(wanted.length).trim())) w++
+    else if (!(allowComments && isComment(line))) return { want: wanted, got: line }
+  }
+  return w < want.length ? { want: want[w] } : undefined
+}
 
 /** Why `after` is not `before` with exactly these files changed to this content, or `undefined` when it is. */
-function differs(before: Files, after: Files, changed: Record<string, string> = {}): string | undefined {
+function differs(before: Files, after: Files, changed: Record<string, string> = {}, allowComments = false): string | undefined {
   for (const path of after.keys()) if (!before.has(path)) return `it created ${path}`
   for (const [path, original] of before) {
     const text = after.get(path)
@@ -25,19 +40,21 @@ function differs(before: Files, after: Files, changed: Record<string, string> = 
       if (text !== original) return `it changed ${path}, which the task did not need`
       continue
     }
-    const want = significant(expected)
-    const got = significant(text)
-    const at = Array.from({ length: Math.max(want.length, got.length) }, (_, i) => i).find((i) => want[i] !== got[i])
-    if (at !== undefined) return `${path} is not as expected: wanted "${want[at] ?? '(end of file)'}", found "${got[at] ?? '(end of file)'}"`
+    const difference = firstDifference(lines(expected), lines(text), allowComments)
+    if (difference) return `${path} is not as expected: wanted "${difference.want ?? '(end of file)'}", found "${difference.got ?? '(end of file)'}"`
   }
   return undefined
 }
 
-/** The value on a `key: value` line, whatever markdown is around it. The last such line counts. */
-const stated = (answer: string, key: string) => [...answer.matchAll(new RegExp(`^\\W*${key}\\W+(\\w+)\\W*$`, 'gim'))].at(-1)?.[1]
+/** What the last `key: value` line says, whatever markdown is around it. */
+const stated = (answer: string, key: string) => [...answer.matchAll(new RegExp(`^\\W*${key}\\W+(\\w.*)$`, 'gim'))].at(-1)?.[1].replace(/[`*]/g, '').trim()
+
+/** Whether a stated value is this word. `p.word`, a full stop and a remark in brackets are fine; a second answer is not. */
+const says = (value: string | undefined, word: string) => value !== undefined && new RegExp(`^(\\w+\\.)*${word}\\W*(\\(.*\\)\\W*)?$`, 'i').test(value)
 
 const FACTS = { 'kept-line': 'last', 'default-rate': 'cacheWrite5m', 'no-price-field': 'unpriced' }
 
+/** Judged on the three facts only. Whether the prose around them is any good needs a person to read the transcript. */
 const explain: ScoreTask = {
   name: 'explain',
   prompt: `Find the code that estimates what a Claude Code session cost from its transcript, and explain in a few sentences how it works. Do not change any files.
@@ -47,7 +64,7 @@ kept-line: <when several transcript lines share one message id, which of them co
 default-rate: <the price field used for cache writes when the transcript does not split them by duration>
 no-price-field: <the field of the result that lists models without a price>`,
   check({ before, after, answer }) {
-    const wrong = Object.entries(FACTS).find(([key, value]) => stated(answer, key)?.toLowerCase() !== value.toLowerCase())
+    const wrong = Object.entries(FACTS).find(([key, value]) => !says(stated(answer, key), value))
     if (wrong) return `its answer for ${wrong[0]} was "${stated(answer, wrong[0]) ?? '(missing)'}", not "${wrong[1]}"`
     return differs(before, after)
   },
@@ -73,7 +90,7 @@ const fixFailingTest: ScoreTask = {
 
  FAIL  tests/core.test.ts > cost > prices 1h and 5m cache writes separately, and falls back to 5m without a breakdown
 AssertionError: expected 7.5 to be close to 9.75, received difference is 2.25, but expected 0.005`,
-  check: ({ before, after }) => differs(before, after, { [COST]: before.get(COST)!.replace(BROKEN, RIGHT) }),
+  check: ({ before, after }) => differs(before, after, { [COST]: before.get(COST)!.replace(BROKEN, RIGHT) }, true),
 }
 
 export const TASKS: ScoreTask[] = [explain, twoFileEdit, fixFailingTest]

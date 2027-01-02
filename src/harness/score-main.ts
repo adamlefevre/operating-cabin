@@ -34,8 +34,8 @@ async function main(): Promise<number> {
   const outDir = join(SCORES_DIR, newRunId())
 
   const abort = new AbortController()
-  process.once('SIGINT', () => abort.abort())
-  process.once('SIGTERM', () => abort.abort())
+  // Kept for every signal, not just the first, so that pressing Ctrl+C twice cannot skip removing the worktree.
+  for (const name of ['SIGINT', 'SIGTERM', 'SIGHUP'] as const) process.on(name, () => abort.abort())
   process.stderr.write(`Running ${TASKS.length} tasks on ${setting}, at most $${maxCost} each. Transcripts: ${outDir}\n`)
   const report = await scoreHarness({
     repo: resolve(import.meta.dirname, '../..'),

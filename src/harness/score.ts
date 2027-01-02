@@ -72,15 +72,14 @@ export interface ScoreOptions {
   tasks: ScoreTask[]
   model: Model
   maxCost: number
-  maxSteps?: number
   /** A new folder for this score's transcripts and report. Must be outside any repo; see `SCORES_DIR`. */
   outDir: string
   signal: AbortSignal
   onResult?: (result: TaskResult) => void
 }
 
-const run = promisify(execFile)
-const git = async (cwd: string, ...args: string[]) => (await run('git', args, { cwd, windowsHide: true })).stdout.trim()
+const execute = promisify(execFile)
+const git = async (cwd: string, ...args: string[]) => (await execute('git', args, { cwd, windowsHide: true })).stdout.trim()
 const message = (e: unknown) => (e instanceof Error ? e.message : String(e))
 
 /**
@@ -89,7 +88,8 @@ const message = (e: unknown) => (e instanceof Error ? e.message : String(e))
  */
 export function specificModel(setting: string): string {
   const { provider, modelId } = parseSetting(setting)
-  if (/(^|[/:@-])(auto|latest)$/i.test(modelId) || /^vmc\//i.test(modelId)) {
+  // `auto` or `latest` as a word of its own, also with a suffix such as `:free`; not a name that contains it.
+  if (/(^|[/:@\s-])(auto(?=$|[:@\s])|latest(?=$|[:@\s-]))/i.test(modelId) || /^vmc\//i.test(modelId)) {
     throw new Error(`"${setting}" can stand for different models, so its results cannot be compared. Name a specific model: --model gateway:<vendor>/<model>.`)
   }
   if (provider !== 'gateway') {
@@ -121,7 +121,10 @@ function summarise(lines: HeadlessLine[]) {
   const usages = lines.flatMap((l) => (l.type === 'usage' ? [l.usage] : []))
   const stop = lines.at(-1)
   if (stop?.type !== 'stop') throw new Error('The run ended without a stop line.')
-  const steps = usages.filter((u) => u.cost !== undefined).length + stop.stepsWithoutCost
+  // An abort that lands just as a step finishes leaves that step's cost in the total but no usage line for it.
+  const shown = usages.reduce((total, u) => total + (u.cost ?? 0), 0)
+  const hidden = stop.knownCost - shown > 1e-9 ? 1 : 0
+  const steps = usages.filter((u) => u.cost !== undefined).length + stop.stepsWithoutCost + hidden
   const sum = (key: 'inputTokens' | 'outputTokens') =>
     steps === usages.length && usages.every((u) => u[key] !== undefined) ? usages.reduce((total, u) => total + u[key]!, 0) : undefined
   const lastResult = lines.findLastIndex((l) => l.type === 'tool-result')
@@ -138,7 +141,6 @@ function summarise(lines: HeadlessLine[]) {
 /** Runs the tasks one after another and returns the report, which is also saved as `report.json`. */
 export async function scoreHarness(opts: ScoreOptions): Promise<ScoreReport> {
   const { repo, commit, tasks, model, maxCost, outDir, signal } = opts
-  const maxSteps = opts.maxSteps ?? DEFAULT_MAX_STEPS
   await git(repo, 'cat-file', '-e', `${commit}^{commit}`).catch(() => {
     throw new Error(`The starting commit ${commit} is not in this clone. Fetch the full history first: git fetch --unshallow`)
   })
@@ -149,7 +151,7 @@ export async function scoreHarness(opts: ScoreOptions): Promise<ScoreReport> {
     harness: await git(repo, 'describe', '--always', '--dirty', '--abbrev=12', '--exclude=*'),
     startedAt: new Date().toISOString(),
     maxCost,
-    maxSteps,
+    maxSteps: DEFAULT_MAX_STEPS,
     results: [],
     warnings: [],
   }
@@ -180,6 +182,7 @@ export async function scoreHarness(opts: ScoreOptions): Promise<ScoreReport> {
       const before = await readFiles(worktree)
 
       const lines: HeadlessLine[] = []
+      let unwritten: string | undefined
       await runHeadless({
         prompt: task.prompt,
         cwd: worktree,
@@ -187,12 +190,18 @@ export async function scoreHarness(opts: ScoreOptions): Promise<ScoreReport> {
         model,
         writeLine: (line) => {
           lines.push(JSON.parse(line))
-          appendFileSync(join(outDir, `${task.name}.jsonl`), line + '\n', { mode: 0o600 })
+          try {
+            appendFileSync(join(outDir, `${task.name}.jsonl`), line + '\n', { mode: 0o600 })
+          } catch (e) {
+            // The run is being paid for, so it goes on and its result still counts.
+            unwritten ??= message(e)
+          }
         },
         signal,
-        maxSteps,
+        maxSteps: DEFAULT_MAX_STEPS,
         maxCost,
       })
+      if (unwritten !== undefined) report.warnings.push(`The transcript of ${task.name} is incomplete: ${unwritten}`)
       ran = summarise(lines)
       report.servedBy = [...new Set([...report.servedBy, ...ran.servedBy])]
       const why = ran.stop.reason === 'done'
