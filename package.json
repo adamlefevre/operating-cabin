@@ -10,7 +10,8 @@
     "start": "electron-vite preview",
     "typecheck": "tsc --noEmit -p tsconfig.json",
     "test": "vitest run",
-    "harness": "tsx --env-file-if-exists=.env src/harness/main.ts"
+    "harness": "tsx --env-file-if-exists=.env src/harness/main.ts",
+    "harness:score": "tsx --env-file-if-exists=.env src/harness/score-main.ts"
   },
   "pnpm": {
     "onlyBuiltDependencies": [

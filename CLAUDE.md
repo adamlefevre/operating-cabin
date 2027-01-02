@@ -20,6 +20,7 @@ Sibling of the `home` repo; mirrors church-triumphant's layout.
   - `model.ts`: the only file that imports the AI SDK. `tools.ts`, `prompt.ts`.
   - `guard.ts`: secret-file names, blocked shell commands, and the provider keys hidden from commands. Don't loosen it without being asked, and test each rule both ways: what it blocks and what it must let through.
   - `cli.ts` + `permissions.ts`: interactive caller. `headless.ts`: JSON-lines caller, linked git worktrees only. `runs.ts`: saved headless runs, in the home folder and never in a repo. `main.ts`: entry point.
+  - `score.ts` + `score-tasks.ts`: scores the harness on fixed tasks; `score-main.ts` is its entry point. The checks compare text and must never run code from a worktree.
 
 ## Conventions
 
@@ -33,6 +34,7 @@ Sibling of the `home` repo; mirrors church-triumphant's layout.
 
 - `pnpm test` (vitest, offline), `pnpm typecheck`, `pnpm build`, `pnpm dev`
 - `pnpm harness --model provider:model` (or set `HARNESS_MODEL`); `pnpm harness --help` for headless flags. Provider keys come from the environment; the harness never reads them itself.
+- `pnpm -s harness:score --model gateway:<vendor>/<model>`: score the harness on the fixed tasks. It spends money, so run it only with the owner's go-ahead.
 
 ## Making changes through the harness
 

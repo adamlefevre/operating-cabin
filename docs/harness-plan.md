@@ -108,6 +108,14 @@ Steps 1 to 11 are built and covered by `pnpm test` (offline). On 2026-12-24 one 
   - A missing or damaged run is a start-up error (exit code 1). A worktree that no longer exists is a stop line with reason `error` (exit code 4). Neither calls the model.
   - The harness does not track which files the model has read. The headless system prompt tells it to read a file again after feedback. When tracking is added (issue 11), a resumed run must start with none, because the operator may have changed files in between.
   - With `openai:`, the history refers to earlier replies by an id that OpenAI holds, so resuming also depends on OpenAI still having them.
+- **`pnpm -s harness:score --model gateway:<vendor>/<model>` scores the harness on a fixed task set**, so that a prompt or tool change can be compared with a baseline. It calls a real model and costs money, so it is not part of `pnpm test`; the scoring itself is tested offline in `tests/harness-score.test.ts`.
+  - The tasks are in `score-tasks.ts`: `explain` (find and explain code, and state three facts from it), `two-file-edit` (rename a function) and `fix-failing-test` (a bug planted before the run). Each is an ordinary headless run with no shell commands allowed.
+  - Every task starts from one fixed commit, in its own new worktree in the system's temporary folder. The command removes those worktrees by path and no others. A shallow clone may lack that commit; the command then says so and stops.
+  - **The checks never run what the model wrote.** They compare the worktree's text with the one right outcome, ignoring indentation, blank lines and whole-line comments. So an unusual but working solution fails; the report says which line differed. A run that did not end as `done` fails whatever its files look like.
+  - It needs a specific model. Routers (`vercel/auto`), moving aliases (`...-latest`) and team virtual models (`vmc/...`) are refused, and so are direct providers, because they report no cost and every task has a limit (`--max-cost`, $0.50 per task by default). If the steps still report more than one model, the report warns that it cannot be compared.
+  - The report gives the result, stop reason, steps, tokens, cost and time per task, the model and the harness version. It is printed as markdown and saved with the transcripts in `~/.operating-cabin/harness-scores/<id>/`. Nothing deletes them.
+  - Changing a task, its check or the starting commit makes older baselines incomparable: record a new one.
+  - **Baseline: not recorded yet.** It needs the owner's go-ahead to spend the credit, and a model to be chosen. Issues 8 to 11 wait for it.
 - **`tests/harness-model.test.ts`** checks `model.ts` against the AI SDK's own mock model: one SDK call per step, and the history our loop builds is accepted back.
 
 ## The other implementation (`cabin`, commit `fe4f1c4`)
@@ -152,7 +160,7 @@ Claude Code cannot replace its own tools with the harness, but it can delegate t
 
 - Ordinary changes to this repo go through the harness, as dogfooding.
 - Changes to `src/harness/` itself are made by Claude Code directly. A broken harness cannot repair itself.
-- The fixed task set from "How to steer" is run this way on each provider after any prompt or tool change.
+- The fixed task set is run with `pnpm -s harness:score` after any prompt or tool change (see Status).
 
 **Costs and limits**
 
@@ -168,7 +176,7 @@ Guiding notes for the milestones after this one. Full parity is not the goal; th
 
 - Use the harness on this repo every day. Each time you switch back to Claude Code, write one line saying why. That list is the backlog, in priority order by how often a reason repeats.
 - Most of the gap is in the system prompt, the tool descriptions and what tool results say, not in the loop. When the model behaves badly, read the transcript and fix the wording first.
-- Keep a small fixed set of tasks (read and explain, a two-file edit, fix a failing test, file an issue) and rerun it on each provider after any prompt or tool change. Without this, "better" is a feeling, and a change that helps one model can quietly hurt another.
+- Keep a small fixed set of tasks (built: `pnpm -s harness:score`, see Status) and rerun it on each model after any prompt or tool change. Without this, "better" is a feeling, and a change that helps one model can quietly hurt another.
 - Every feature must work headless or be clearly interactive-only. If it needs a human, it goes through the approval policy or the sink, never straight to the terminal.
 
 **Suggested order**
